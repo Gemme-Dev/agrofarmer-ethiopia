@@ -1,0 +1,25 @@
+
+# Local database configuration
+/config/database.php
+
+# Temporary diagnostic files
+/test.php
+/db-test.php
+
+# Uploaded user files
+/uploads/*
+!/uploads/.gitkeep
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Operating system files
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Git and editor files
+.vscode/
+.idea/
