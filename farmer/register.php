@@ -1,28 +1,65 @@
 
 <?php
 session_start();
+
 require_once __DIR__ . "/../config/database.php";
+
+// Generate CSRF token
+if (empty($_SESSION["csrf_token"])) {
+    $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+}
 
 $errors = [];
 $success = "";
 
+$full_name = "";
+$email = "";
+$phone = "";
+
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
+
+    // Verify CSRF token
+    $submitted_token = $_POST["csrf_token"] ?? "";
+
+    if (
+        !is_string($submitted_token) ||
+        !hash_equals($_SESSION["csrf_token"], $submitted_token)
+    ) {
+        $errors[] = "Invalid form submission. Please refresh the page and try again.";
+    }
+
     $full_name = trim($_POST["full_name"] ?? "");
     $email = trim($_POST["email"] ?? "");
     $phone = trim($_POST["phone"] ?? "");
+
     $password = $_POST["password"] ?? "";
     $confirm_password = $_POST["confirm_password"] ?? "";
 
-    if ($full_name === "") {
-        $errors[] = "Full name is required.";
+    // Validate full name
+    if ($full_name === "" || strlen($full_name) > 150) {
+        $errors[] = "Full name is required and must not exceed 150 characters.";
     }
 
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
-        $errors[] = "Please enter a valid email address.";
+    // Validate email
+    if (
+        !filter_var($email, FILTER_VALIDATE_EMAIL) ||
+        strlen($email) > 150
+    ) {
+        $errors[] = "Please enter a valid email address (maximum 150 characters).";
     }
 
-    if (strlen($password) < 8) {
+    // Validate phone
+    if (strlen($phone) > 20) {
+        $errors[] = "Phone number must not exceed 20 characters.";
+    }
+
+    // Validate password
+    if (!is_string($password) || strlen($password) < 8) {
         $errors[] = "Password must contain at least 8 characters.";
+    }
+
+    if (strlen($password) > 72) {
+        $errors[] = "Password must not exceed 72 characters.";
     }
 
     if ($password !== $confirm_password) {
@@ -30,19 +67,31 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     }
 
     if (empty($errors)) {
-        $check = $conn->prepare("SELECT id FROM users WHERE email = ?");
+
+        $check = $conn->prepare(
+            "SELECT id FROM users WHERE email = ?"
+        );
+
         $check->bind_param("s", $email);
         $check->execute();
+
         $result = $check->get_result();
 
         if ($result->num_rows > 0) {
+
             $errors[] = "This email is already registered.";
+
         } else {
-            $hashed_password = password_hash($password, PASSWORD_DEFAULT);
+
+            $hashed_password = password_hash(
+                $password,
+                PASSWORD_DEFAULT
+            );
 
             $stmt = $conn->prepare(
-                "INSERT INTO users (full_name, email, phone, password, role)
-                 VALUES (?, ?, ?, ?, 'farmer')"
+                "INSERT INTO users
+                (full_name, email, phone, password, role)
+                VALUES (?, ?, ?, ?, 'farmer')"
             );
 
             $stmt->bind_param(
@@ -54,9 +103,23 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             );
 
             if ($stmt->execute()) {
+
+                // Regenerate session ID
+                session_regenerate_id(true);
+
+                // Rotate CSRF token
+                $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+
                 $success = "Registration successful! You can now log in.";
+
+                $full_name = "";
+                $email = "";
+                $phone = "";
+
             } else {
+
                 $errors[] = "Registration failed. Please try again.";
+
             }
 
             $stmt->close();
@@ -72,8 +135,11 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Farmer Registration | Agrofarmer Ethiopia</title>
+
+    <title>Farmer Registration | AgroFarmer Ethiopia</title>
+
     <link rel="stylesheet" href="../assets/css/style.css">
+
     <style>
         .register-container {
             max-width: 520px;
@@ -142,48 +208,91 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         }
     </style>
 </head>
+
 <body>
 
 <div class="register-container">
+
     <h1>Create Farmer Account</h1>
-    <p>Join Agrofarmer Ethiopia today.</p>
+
+    <p>Join AgroFarmer Ethiopia today.</p>
 
     <?php foreach ($errors as $error): ?>
         <div class="message error">
-            <?= htmlspecialchars($error) ?>
+            <?= htmlspecialchars($error, ENT_QUOTES, "UTF-8") ?>
         </div>
     <?php endforeach; ?>
 
     <?php if ($success): ?>
         <div class="message success">
-            <?= htmlspecialchars($success) ?>
+            <?= htmlspecialchars($success, ENT_QUOTES, "UTF-8") ?>
         </div>
     <?php endif; ?>
 
     <form method="POST" action="">
-        <label>Full Name</label>
-        <input type="text" name="full_name"
-               value="<?= htmlspecialchars($_POST['full_name'] ?? '') ?>"
-               required>
 
-        <label>Email Address</label>
-        <input type="email" name="email"
-               value="<?= htmlspecialchars($_POST['email'] ?? '') ?>"
-               required>
+        <input
+            type="hidden"
+            name="csrf_token"
+            value="<?= htmlspecialchars($_SESSION["csrf_token"], ENT_QUOTES, "UTF-8") ?>"
+        >
 
-        <label>Phone Number</label>
-        <input type="tel" name="phone"
-               value="<?= htmlspecialchars($_POST['phone'] ?? '') ?>">
+        <label for="full_name">Full Name</label>
 
-        <label>Password</label>
-        <input type="password" name="password"
-               minlength="8" required>
+        <input
+            type="text"
+            id="full_name"
+            name="full_name"
+            maxlength="150"
+            value="<?= htmlspecialchars($full_name, ENT_QUOTES, "UTF-8") ?>"
+            required
+        >
 
-        <label>Confirm Password</label>
-        <input type="password" name="confirm_password"
-               minlength="8" required>
+        <label for="email">Email Address</label>
+
+        <input
+            type="email"
+            id="email"
+            name="email"
+            maxlength="150"
+            value="<?= htmlspecialchars($email, ENT_QUOTES, "UTF-8") ?>"
+            required
+        >
+
+        <label for="phone">Phone Number</label>
+
+        <input
+            type="tel"
+            id="phone"
+            name="phone"
+            maxlength="20"
+            value="<?= htmlspecialchars($phone, ENT_QUOTES, "UTF-8") ?>"
+        >
+
+        <label for="password">Password</label>
+
+        <input
+            type="password"
+            id="password"
+            name="password"
+            minlength="8"
+            maxlength="72"
+            required
+        >
+
+        <label for="confirm_password">Confirm Password</label>
+
+        <input
+            type="password"
+            id="confirm_password"
+            name="confirm_password"
+            minlength="8"
+            maxlength="72"
+            required
+        >
 
         <button type="submit">Create Account</button>
+
     </form>
 
     <p style="margin-top:20px;">
@@ -191,7 +300,10 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
         <a href="login.php">Login here</a>
     </p>
 
-    <p><a href="../index.php">Back to Homepage</a></p>
+    <p>
+        <a href="../index.php">Back to Homepage</a>
+    </p>
+
 </div>
 
 </body>

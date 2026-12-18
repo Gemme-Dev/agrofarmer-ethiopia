@@ -1,19 +1,57 @@
-
+```php
 <?php
+// Secure session configuration
+ini_set("session.use_strict_mode", "1");
+
+session_set_cookie_params([
+    "httponly" => true,
+    "samesite" => "Lax",
+    "secure" => !empty($_SERVER["HTTPS"]) && $_SERVER["HTTPS"] !== "off",
+    "path" => "/"
+]);
+
 session_start();
 
-if (!isset($_SESSION['user_id']) || ($_SESSION['role'] ?? '') !== 'admin') {
+// Admin authorization
+if (
+    !isset($_SESSION['user_id']) ||
+    ($_SESSION['role'] ?? '') !== 'admin'
+) {
     header("Location: login.php");
     exit;
 }
 
-require_once "../config/database.php";
+require_once __DIR__ . "/../config/database.php";
+
+// Helper for safe HTML output
+function e($value) {
+    return htmlspecialchars((string) $value, ENT_QUOTES, "UTF-8");
+}
+
+// Helper for safe date formatting
+function formatDate($value, $format = 'd M Y') {
+    $timestamp = strtotime((string) $value);
+
+    return $timestamp !== false
+        ? date($format, $timestamp)
+        : 'Date unavailable';
+}
 
 $admin_name = $_SESSION['full_name'] ?? 'Administrator';
 
-// Get dashboard statistics
-$stats = [];
+$stats = [
+    'farmers' => 0,
+    'crops' => 0,
+    'guides' => 0,
+    'market' => 0,
+    'messages' => 0
+];
 
+$recent_farmers = [];
+$recent_messages = [];
+$database_error = false;
+
+// Dashboard statistics
 $queries = [
     'farmers' => "SELECT COUNT(*) AS total FROM users WHERE role = 'farmer'",
     'crops' => "SELECT COUNT(*) AS total FROM crops",
@@ -24,11 +62,18 @@ $queries = [
 
 foreach ($queries as $key => $sql) {
     $result = $conn->query($sql);
-    $stats[$key] = $result ? (int)$result->fetch_assoc()['total'] : 0;
+
+    if ($result) {
+        $row = $result->fetch_assoc();
+        $stats[$key] = (int) ($row['total'] ?? 0);
+        $result->free();
+    } else {
+        $database_error = true;
+    }
 }
 
-// Get recent farmers
-$recent_farmers = $conn->query(
+// Recent registered farmers
+$result = $conn->query(
     "SELECT full_name, email, created_at
      FROM users
      WHERE role = 'farmer'
@@ -36,13 +81,27 @@ $recent_farmers = $conn->query(
      LIMIT 5"
 );
 
-// Get recent contact messages
-$recent_messages = $conn->query(
+if ($result) {
+    $recent_farmers = $result->fetch_all(MYSQLI_ASSOC);
+    $result->free();
+} else {
+    $database_error = true;
+}
+
+// Recent contact messages
+$result = $conn->query(
     "SELECT id, full_name, email, subject, created_at
      FROM contact_messages
      ORDER BY id DESC
      LIMIT 5"
 );
+
+if ($result) {
+    $recent_messages = $result->fetch_all(MYSQLI_ASSOC);
+    $result->free();
+} else {
+    $database_error = true;
+}
 ?>
 
 <!DOCTYPE html>
@@ -334,6 +393,17 @@ $recent_messages = $conn->query(
             font-size: 11px;
         }
 
+        .database-warning {
+            background: #fff8e8;
+            border: 1px solid #ead9ad;
+            color: #896b2d;
+            padding: 15px 18px;
+            border-radius: 9px;
+            margin-bottom: 25px;
+            font-size: 13px;
+            line-height: 1.7;
+        }
+
         @media (max-width: 1100px) {
             .stats-grid,
             .management-grid {
@@ -402,12 +472,19 @@ $recent_messages = $conn->query(
         </div>
 
         <div class="admin-profile">
-            Administrator: <?= htmlspecialchars($admin_name) ?>
+            Administrator: <?= e($admin_name) ?>
         </div>
     </div>
 
+    <?php if ($database_error): ?>
+        <div class="database-warning">
+            Some dashboard information could not be loaded.
+            Please check your database connection and try again.
+        </div>
+    <?php endif; ?>
+
     <section class="welcome">
-        <h2>Welcome back, <?= htmlspecialchars($admin_name) ?>! 👋</h2>
+        <h2>Welcome back, <?= e($admin_name) ?>! 👋</h2>
 
         <p>
             Manage agricultural resources, registered farmers, market prices
@@ -519,23 +596,21 @@ $recent_messages = $conn->query(
 
                 <tbody>
 
-                <?php if ($recent_farmers && $recent_farmers->num_rows > 0): ?>
+                <?php if (count($recent_farmers) > 0): ?>
 
-                    <?php while ($farmer = $recent_farmers->fetch_assoc()): ?>
+                    <?php foreach ($recent_farmers as $farmer): ?>
 
                         <tr>
                             <td class="person-name">
-                                <?= htmlspecialchars($farmer['full_name']) ?>
+                                <?= e($farmer['full_name']) ?>
                             </td>
 
-                            <td><?= htmlspecialchars($farmer['email']) ?></td>
+                            <td><?= e($farmer['email']) ?></td>
 
-                            <td>
-                                <?= date('d M Y', strtotime($farmer['created_at'])) ?>
-                            </td>
+                            <td><?= e(formatDate($farmer['created_at'])) ?></td>
                         </tr>
 
-                    <?php endwhile; ?>
+                    <?php endforeach; ?>
 
                 <?php else: ?>
 
@@ -563,29 +638,29 @@ $recent_messages = $conn->query(
 
         <div class="message-list">
 
-        <?php if ($recent_messages && $recent_messages->num_rows > 0): ?>
+        <?php if (count($recent_messages) > 0): ?>
 
-            <?php while ($item = $recent_messages->fetch_assoc()): ?>
+            <?php foreach ($recent_messages as $item): ?>
 
                 <div class="message-item">
 
                     <h3>
-                        <?= htmlspecialchars($item['subject'] ?: 'No subject') ?>
+                        <?= e($item['subject'] ?: 'No subject') ?>
                     </h3>
 
                     <p>
                         From:
-                        <?= htmlspecialchars($item['full_name']) ?>
-                        (<?= htmlspecialchars($item['email']) ?>)
+                        <?= e($item['full_name']) ?>
+                        (<?= e($item['email']) ?>)
                     </p>
 
                     <span>
-                        <?= date('d M Y, H:i', strtotime($item['created_at'])) ?>
+                        <?= e(formatDate($item['created_at'], 'd M Y, H:i')) ?>
                     </span>
 
                 </div>
 
-            <?php endwhile; ?>
+            <?php endforeach; ?>
 
         <?php else: ?>
 
@@ -605,3 +680,4 @@ $recent_messages = $conn->query(
 <?php
 $conn->close();
 ?>
+```

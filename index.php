@@ -1,10 +1,28 @@
 
 <?php
+// Secure session configuration
+ini_set("session.use_strict_mode", "1");
+
+session_set_cookie_params([
+    "lifetime" => 0,
+    "path" => "/",
+    "secure" => !empty($_SERVER["HTTPS"]) && $_SERVER["HTTPS"] !== "off",
+    "httponly" => true,
+    "samesite" => "Lax"
+]);
+
+session_start();
+
 require_once __DIR__ . "/config/database.php";
 
 // Contact form messages
 $contact_success = "";
 $contact_error = "";
+
+// Generate CSRF token
+if (empty($_SESSION["contact_csrf_token"])) {
+    $_SESSION["contact_csrf_token"] = bin2hex(random_bytes(32));
+}
 
 // Handle contact form submission
 if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["send_message"])) {
@@ -13,11 +31,37 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["send_message"])) {
     $email = trim($_POST["email"] ?? "");
     $subject = trim($_POST["subject"] ?? "");
     $message = trim($_POST["message"] ?? "");
+    $csrf_token = $_POST["csrf_token"] ?? "";
 
-    if ($full_name === "" || $email === "" || $message === "") {
+    if (
+        !is_string($csrf_token) ||
+        !hash_equals($_SESSION["contact_csrf_token"], $csrf_token)
+    ) {
+        $contact_error = "Invalid form submission. Please refresh the page and try again.";
+
+    } elseif ($full_name === "" || $email === "" || $message === "") {
         $contact_error = "Please fill in all required fields.";
+
+    } elseif (
+        strlen($full_name) > 150 ||
+        strlen($email) > 150 ||
+        strlen($subject) > 200 ||
+        strlen($message) > 5000
+    ) {
+        $contact_error = "One or more fields exceed the allowed length.";
+
+    } elseif (strlen($message) < 5) {
+        $contact_error = "Your message must contain at least 5 characters.";
+
     } elseif (!filter_var($email, FILTER_VALIDATE_EMAIL)) {
         $contact_error = "Please enter a valid email address.";
+
+    } elseif (
+        isset($_SESSION["last_contact_submission"]) &&
+        time() - $_SESSION["last_contact_submission"] < 30
+    ) {
+        $contact_error = "Please wait 30 seconds before sending another message.";
+
     } else {
 
         $stmt = $conn->prepare(
@@ -26,15 +70,27 @@ if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST["send_message"])) {
         );
 
         if ($stmt) {
+
             $stmt->bind_param("ssss", $full_name, $email, $subject, $message);
 
             if ($stmt->execute()) {
+
                 $contact_success = "Your message has been sent successfully!";
+
+                $_SESSION["last_contact_submission"] = time();
+
+                // Rotate CSRF token after successful submission
+                $_SESSION["contact_csrf_token"] = bin2hex(random_bytes(32));
+
+                // Clear submitted form values
+                $_POST = [];
+
             } else {
                 $contact_error = "Unable to send your message. Please try again.";
             }
 
             $stmt->close();
+
         } else {
             $contact_error = "A system error occurred. Please try again later.";
         }
@@ -598,21 +654,21 @@ if ($guide_result) {
                     <div class="feature-icon">🌾</div>
 
                     <h3>
-                        <?= htmlspecialchars($crop["crop_name"]) ?>
+                        <?= htmlspecialchars($crop["crop_name"], ENT_QUOTES, "UTF-8") ?>
                     </h3>
 
                     <p>
-                        <?= htmlspecialchars($crop["description"] ?? "") ?>
+                        <?= htmlspecialchars($crop["description"] ?? "", ENT_QUOTES, "UTF-8") ?>
                     </p>
 
                     <small>
                         Planting:
-                        <?= htmlspecialchars($crop["planting_season"] ?? "Not specified") ?>
+                        <?= htmlspecialchars($crop["planting_season"] ?? "Not specified", ENT_QUOTES, "UTF-8") ?>
                     </small>
 
                     <small>
                         Harvest:
-                        <?= htmlspecialchars($crop["harvest_season"] ?? "Not specified") ?>
+                        <?= htmlspecialchars($crop["harvest_season"] ?? "Not specified", ENT_QUOTES, "UTF-8") ?>
                     </small>
 
                 </article>
@@ -665,16 +721,18 @@ if ($guide_result) {
                     <div class="feature-icon">📖</div>
 
                     <h3>
-                        <?= htmlspecialchars($guide["title"]) ?>
+                        <?= htmlspecialchars($guide["title"], ENT_QUOTES, "UTF-8") ?>
                     </h3>
 
                     <small>
-                        <?= htmlspecialchars($guide["category"] ?? "Agriculture") ?>
+                        <?= htmlspecialchars($guide["category"] ?? "Agriculture", ENT_QUOTES, "UTF-8") ?>
                     </small>
 
                     <p>
                         <?= htmlspecialchars(
-                            substr(strip_tags($guide["content"]), 0, 150)
+                            substr(strip_tags($guide["content"]), 0, 150),
+                            ENT_QUOTES,
+                            "UTF-8"
                         ) ?>...
                     </p>
 
@@ -790,7 +848,7 @@ if ($guide_result) {
         <?php if ($contact_success !== ""): ?>
 
             <div class="contact-alert contact-success">
-                <?= htmlspecialchars($contact_success) ?>
+                <?= htmlspecialchars($contact_success, ENT_QUOTES, "UTF-8") ?>
             </div>
 
         <?php endif; ?>
@@ -798,12 +856,18 @@ if ($guide_result) {
         <?php if ($contact_error !== ""): ?>
 
             <div class="contact-alert contact-error">
-                <?= htmlspecialchars($contact_error) ?>
+                <?= htmlspecialchars($contact_error, ENT_QUOTES, "UTF-8") ?>
             </div>
 
         <?php endif; ?>
 
         <form action="#contact" method="POST">
+
+            <input
+                type="hidden"
+                name="csrf_token"
+                value="<?= htmlspecialchars($_SESSION["contact_csrf_token"], ENT_QUOTES, "UTF-8") ?>"
+            >
 
             <label for="full_name">Your Full Name *</label>
 
@@ -814,7 +878,7 @@ if ($guide_result) {
                 placeholder="Enter your full name"
                 maxlength="150"
                 required
-                value="<?= htmlspecialchars($_POST['full_name'] ?? '') ?>"
+                value="<?= htmlspecialchars($_POST["full_name"] ?? "", ENT_QUOTES, "UTF-8") ?>"
             >
 
             <label for="email">Email Address *</label>
@@ -826,7 +890,7 @@ if ($guide_result) {
                 placeholder="Enter your email address"
                 maxlength="150"
                 required
-                value="<?= htmlspecialchars($_POST['email'] ?? '') ?>"
+                value="<?= htmlspecialchars($_POST["email"] ?? "", ENT_QUOTES, "UTF-8") ?>"
             >
 
             <label for="subject">Subject</label>
@@ -837,7 +901,7 @@ if ($guide_result) {
                 name="subject"
                 placeholder="Enter message subject"
                 maxlength="200"
-                value="<?= htmlspecialchars($_POST['subject'] ?? '') ?>"
+                value="<?= htmlspecialchars($_POST["subject"] ?? "", ENT_QUOTES, "UTF-8") ?>"
             >
 
             <label for="message">Your Message *</label>
@@ -846,8 +910,9 @@ if ($guide_result) {
                 id="message"
                 name="message"
                 placeholder="Write your message here..."
+                maxlength="5000"
                 required
-            ><?= htmlspecialchars($_POST['message'] ?? '') ?></textarea>
+            ><?= htmlspecialchars($_POST["message"] ?? "", ENT_QUOTES, "UTF-8") ?></textarea>
 
             <button
                 type="submit"

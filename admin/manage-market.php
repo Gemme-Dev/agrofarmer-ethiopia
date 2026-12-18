@@ -1,11 +1,21 @@
 
 <?php
+ini_set("session.use_strict_mode", "1");
+
+$isHttps = !empty($_SERVER["HTTPS"]) && $_SERVER["HTTPS"] !== "off";
+
+session_set_cookie_params([
+    "httponly" => true,
+    "secure" => $isHttps,
+    "samesite" => "Lax",
+    "path" => "/"
+]);
+
 session_start();
 
 if (
     !isset($_SESSION["user_id"]) ||
-    !isset($_SESSION["role"]) ||
-    $_SESSION["role"] !== "admin"
+    ($_SESSION["role"] ?? "") !== "admin"
 ) {
     header("Location: login.php");
     exit;
@@ -13,10 +23,26 @@ if (
 
 require_once __DIR__ . "/../config/database.php";
 
+function e($value): string
+{
+    return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
+}
+
 $error = "";
 $success = "";
+$prices = [];
+$statistics = [
+    "total" => 0,
+    "crops" => 0,
+    "markets" => 0
+];
 
-// CSRF protection
+$editPrice = null;
+$databaseError = false;
+
+$allowedUnits = ["kg", "quintal", "ton", "liter", "piece"];
+
+// CSRF token
 if (empty($_SESSION["csrf_token"])) {
     $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
 }
@@ -24,32 +50,57 @@ if (empty($_SESSION["csrf_token"])) {
 // ADD, UPDATE OR DELETE MARKET PRICE
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
+    $submittedToken = $_POST["csrf_token"] ?? "";
+
     if (
-        !isset($_POST["csrf_token"]) ||
-        !hash_equals($_SESSION["csrf_token"], $_POST["csrf_token"])
+        !is_string($submittedToken) ||
+        !hash_equals($_SESSION["csrf_token"], $submittedToken)
     ) {
-        $error = "Invalid request. Please refresh the page.";
+        $error = "Invalid request. Please refresh the page and try again.";
     } else {
+
+        // Rotate token after a valid submission.
+        $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
 
         $action = $_POST["action"] ?? "";
 
-        // ADD OR UPDATE PRICE
+        // ADD OR UPDATE
         if ($action === "save") {
 
-            $id = (int)($_POST["price_id"] ?? 0);
+            $id = filter_var(
+                $_POST["price_id"] ?? 0,
+                FILTER_VALIDATE_INT
+            );
+
+            $id = $id !== false ? $id : 0;
+
             $cropName = trim($_POST["crop_name"] ?? "");
             $location = trim($_POST["market_location"] ?? "");
             $priceInput = trim($_POST["price"] ?? "");
-            $unit = trim($_POST["unit"] ?? "kg");
+            $unit = $_POST["unit"] ?? "kg";
 
-            $allowedUnits = ["kg", "quintal", "ton", "liter", "piece"];
-
-            if ($cropName === "" || $location === "" || $priceInput === "") {
+            if (
+                $cropName === "" ||
+                $location === "" ||
+                $priceInput === ""
+            ) {
                 $error = "Please complete all required fields.";
-            } elseif (!is_numeric($priceInput) || (float)$priceInput < 0) {
+            } elseif (
+                strlen($cropName) > 150 ||
+                strlen($location) > 150
+            ) {
+                $error = "Crop name and market location must not exceed 150 characters.";
+            } elseif (
+                !is_numeric($priceInput) ||
+                !is_finite((float)$priceInput) ||
+                (float)$priceInput < 0 ||
+                (float)$priceInput > 999999999999
+            ) {
                 $error = "Please enter a valid non-negative price.";
             } elseif (!in_array($unit, $allowedUnits, true)) {
                 $error = "Please select a valid unit.";
+            } elseif ($id < 0) {
+                $error = "Invalid market price selected.";
             } else {
 
                 $price = (float)$priceInput;
@@ -65,19 +116,29 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                          WHERE id = ?"
                     );
 
-                    $stmt->bind_param(
-                        "ssdsi",
-                        $cropName,
-                        $location,
-                        $price,
-                        $unit,
-                        $id
-                    );
+                    if ($stmt) {
 
-                    if ($stmt->execute()) {
-                        $success = "Market price updated successfully!";
+                        $stmt->bind_param(
+                            "ssdsi",
+                            $cropName,
+                            $location,
+                            $price,
+                            $unit,
+                            $id
+                        );
+
+                        if ($stmt->execute()) {
+                            if ($stmt->affected_rows >= 0) {
+                                $success = "Market price updated successfully!";
+                            }
+                        } else {
+                            $error = "Could not update market price.";
+                        }
+
+                        $stmt->close();
+
                     } else {
-                        $error = "Could not update market price.";
+                        $error = "Database error. Could not prepare the update.";
                     }
 
                 } else {
@@ -88,89 +149,165 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                          VALUES (?, ?, ?, ?)"
                     );
 
-                    $stmt->bind_param(
-                        "ssds",
-                        $cropName,
-                        $location,
-                        $price,
-                        $unit
-                    );
+                    if ($stmt) {
 
-                    if ($stmt->execute()) {
-                        $success = "Market price added successfully!";
+                        $stmt->bind_param(
+                            "ssds",
+                            $cropName,
+                            $location,
+                            $price,
+                            $unit
+                        );
+
+                        if ($stmt->execute()) {
+                            $success = "Market price added successfully!";
+                        } else {
+                            $error = "Could not add market price.";
+                        }
+
+                        $stmt->close();
+
                     } else {
-                        $error = "Could not add market price.";
+                        $error = "Database error. Could not prepare the insert.";
                     }
                 }
-
-                $stmt->close();
             }
         }
 
-        // DELETE PRICE
+        // DELETE
         elseif ($action === "delete") {
 
-            $id = (int)($_POST["price_id"] ?? 0);
+            $id = filter_var(
+                $_POST["price_id"] ?? null,
+                FILTER_VALIDATE_INT
+            );
 
-            if ($id > 0) {
+            if ($id !== false && $id !== null && $id > 0) {
 
                 $stmt = $conn->prepare(
                     "DELETE FROM market_prices WHERE id = ?"
                 );
 
-                $stmt->bind_param("i", $id);
+                if ($stmt) {
 
-                if ($stmt->execute()) {
-                    if ($stmt->affected_rows > 0) {
-                        $success = "Market price deleted successfully!";
+                    $stmt->bind_param("i", $id);
+
+                    if ($stmt->execute()) {
+
+                        if ($stmt->affected_rows > 0) {
+                            $success = "Market price deleted successfully!";
+                        } else {
+                            $error = "Market price not found.";
+                        }
+
                     } else {
-                        $error = "Market price not found.";
+                        $error = "Could not delete market price.";
                     }
-                } else {
-                    $error = "Could not delete market price.";
-                }
 
-                $stmt->close();
+                    $stmt->close();
+
+                } else {
+                    $error = "Database error. Could not prepare the delete.";
+                }
 
             } else {
                 $error = "Invalid market price selected.";
             }
+        } else {
+            $error = "Invalid action.";
         }
     }
 }
 
 // LOAD RECORD FOR EDITING
-$editPrice = null;
-
 if (isset($_GET["edit"])) {
 
-    $editId = (int)$_GET["edit"];
+    $editId = filter_var($_GET["edit"], FILTER_VALIDATE_INT);
 
-    $stmt = $conn->prepare(
-        "SELECT * FROM market_prices WHERE id = ?"
-    );
+    if ($editId !== false && $editId !== null && $editId > 0) {
 
-    $stmt->bind_param("i", $editId);
-    $stmt->execute();
+        $stmt = $conn->prepare(
+            "SELECT id, crop_name, market_location, price, unit
+             FROM market_prices
+             WHERE id = ?"
+        );
 
-    $editPrice = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
+        if ($stmt) {
+
+            $stmt->bind_param("i", $editId);
+
+            if ($stmt->execute()) {
+
+                $result = $stmt->get_result();
+                $editPrice = $result->fetch_assoc();
+                $result->free();
+
+                if (!$editPrice) {
+                    $error = "Market price record not found.";
+                }
+
+            } else {
+                $databaseError = true;
+            }
+
+            $stmt->close();
+
+        } else {
+            $databaseError = true;
+        }
+
+    } else {
+        $error = "Invalid market price ID.";
+    }
 }
 
 // GET ALL MARKET PRICES
 $pricesResult = $conn->query(
-    "SELECT * FROM market_prices ORDER BY recorded_at DESC, id DESC"
+    "SELECT id, crop_name, market_location, price, unit, recorded_at
+     FROM market_prices
+     ORDER BY recorded_at DESC, id DESC"
 );
 
-$totalPrices = $pricesResult->num_rows;
+if ($pricesResult) {
+
+    while ($record = $pricesResult->fetch_assoc()) {
+        $prices[] = $record;
+    }
+
+    $pricesResult->free();
+
+} else {
+    $databaseError = true;
+}
 
 // GET STATISTICS
-$statistics = $conn->query(
+$statisticsResult = $conn->query(
     "SELECT COUNT(*) AS total,
             COUNT(DISTINCT crop_name) AS crops,
             COUNT(DISTINCT market_location) AS markets
      FROM market_prices"
-)->fetch_assoc();
+);
+
+if ($statisticsResult) {
+
+    $statistics = $statisticsResult->fetch_assoc();
+
+    $statisticsResult->free();
+
+    if (!$statistics) {
+        $statistics = [
+            "total" => 0,
+            "crops" => 0,
+            "markets" => 0
+        ];
+        $databaseError = true;
+    }
+
+} else {
+    $databaseError = true;
+}
+
+$totalPrices = count($prices);
 
 ?>
 
@@ -181,8 +318,9 @@ $statistics = $conn->query(
 
     <meta charset="UTF-8">
 
-    <meta name="viewport"
-          content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <meta name="description" content="Manage agricultural market prices in Agrofarmer Ethiopia.">
 
     <title>Market Price Management | Agrofarmer Ethiopia</title>
 
@@ -342,6 +480,14 @@ $statistics = $conn->query(
             color: #a32121;
         }
 
+        .database-error {
+            background: #fff0d9;
+            color: #815000;
+            padding: 13px;
+            border-radius: 7px;
+            margin: 15px 0;
+        }
+
         .table-wrapper {
             overflow-x: auto;
         }
@@ -381,6 +527,16 @@ $statistics = $conn->query(
             .panel {
                 padding: 16px;
             }
+
+            .navbar nav {
+                display: flex;
+                flex-wrap: wrap;
+                gap: 10px;
+            }
+
+            .navbar a {
+                margin-left: 0;
+            }
         }
     </style>
 
@@ -415,13 +571,19 @@ $statistics = $conn->query(
 
     <?php if ($success): ?>
         <div class="message success">
-            <?php echo htmlspecialchars($success); ?>
+            <?php echo e($success); ?>
         </div>
     <?php endif; ?>
 
     <?php if ($error): ?>
         <div class="message error">
-            <?php echo htmlspecialchars($error); ?>
+            <?php echo e($error); ?>
+        </div>
+    <?php endif; ?>
+
+    <?php if ($databaseError): ?>
+        <div class="database-error">
+            Some market price information could not be loaded. Please check your database connection.
         </div>
     <?php endif; ?>
 
@@ -459,7 +621,7 @@ $statistics = $conn->query(
             <input
                 type="hidden"
                 name="csrf_token"
-                value="<?php echo htmlspecialchars($_SESSION["csrf_token"]); ?>"
+                value="<?php echo e($_SESSION["csrf_token"]); ?>"
             >
 
             <input type="hidden" name="action" value="save">
@@ -481,7 +643,8 @@ $statistics = $conn->query(
                         id="crop_name"
                         name="crop_name"
                         placeholder="Example: Coffee"
-                        value="<?php echo htmlspecialchars($editPrice["crop_name"] ?? ""); ?>"
+                        maxlength="150"
+                        value="<?php echo e($editPrice["crop_name"] ?? ""); ?>"
                         required
                     >
 
@@ -496,7 +659,8 @@ $statistics = $conn->query(
                         id="market_location"
                         name="market_location"
                         placeholder="Example: Jimma Market"
-                        value="<?php echo htmlspecialchars($editPrice["market_location"] ?? ""); ?>"
+                        maxlength="150"
+                        value="<?php echo e($editPrice["market_location"] ?? ""); ?>"
                         required
                     >
 
@@ -511,9 +675,10 @@ $statistics = $conn->query(
                         id="price"
                         name="price"
                         min="0"
+                        max="999999999999"
                         step="0.01"
                         placeholder="Example: 150.00"
-                        value="<?php echo htmlspecialchars((string)($editPrice["price"] ?? "")); ?>"
+                        value="<?php echo e($editPrice["price"] ?? ""); ?>"
                         required
                     >
 
@@ -540,10 +705,10 @@ $statistics = $conn->query(
                         ?>
 
                             <option
-                                value="<?php echo $value; ?>"
+                                value="<?php echo e($value); ?>"
                                 <?php echo $selectedUnit === $value ? "selected" : ""; ?>
                             >
-                                <?php echo htmlspecialchars($label); ?>
+                                <?php echo e($label); ?>
                             </option>
 
                         <?php endforeach; ?>
@@ -562,8 +727,7 @@ $statistics = $conn->query(
 
                         <?php if ($editPrice): ?>
 
-                            <a href="manage-market.php"
-                               class="btn btn-cancel">
+                            <a href="manage-market.php" class="btn btn-cancel">
                                 Cancel Editing
                             </a>
 
@@ -605,35 +769,31 @@ $statistics = $conn->query(
 
                 <?php if ($totalPrices > 0): ?>
 
-                    <?php while ($record = $pricesResult->fetch_assoc()): ?>
+                    <?php foreach ($prices as $record): ?>
 
                         <tr>
 
                             <td><?php echo (int)$record["id"]; ?></td>
 
                             <td>
-                                <strong>
-                                    <?php echo htmlspecialchars($record["crop_name"]); ?>
-                                </strong>
+                                <strong><?php echo e($record["crop_name"]); ?></strong>
                             </td>
 
-                            <td>
-                                <?php echo htmlspecialchars($record["market_location"] ?? ""); ?>
-                            </td>
+                            <td><?php echo e($record["market_location"]); ?></td>
 
                             <td class="price-value">
                                 ETB <?php echo number_format((float)$record["price"], 2); ?>
                             </td>
 
-                            <td>
-                                <?php echo htmlspecialchars($record["unit"]); ?>
-                            </td>
+                            <td><?php echo e($record["unit"]); ?></td>
 
                             <td>
                                 <?php
-                                echo htmlspecialchars(
-                                    date("d M Y", strtotime($record["recorded_at"]))
-                                );
+                                $timestamp = strtotime($record["recorded_at"] ?? "");
+
+                                echo $timestamp !== false
+                                    ? e(date("d M Y", $timestamp))
+                                    : "Date unavailable";
                                 ?>
                             </td>
 
@@ -656,14 +816,10 @@ $statistics = $conn->query(
                                         <input
                                             type="hidden"
                                             name="csrf_token"
-                                            value="<?php echo htmlspecialchars($_SESSION["csrf_token"]); ?>"
+                                            value="<?php echo e($_SESSION["csrf_token"]); ?>"
                                         >
 
-                                        <input
-                                            type="hidden"
-                                            name="action"
-                                            value="delete"
-                                        >
+                                        <input type="hidden" name="action" value="delete">
 
                                         <input
                                             type="hidden"
@@ -683,7 +839,7 @@ $statistics = $conn->query(
 
                         </tr>
 
-                    <?php endwhile; ?>
+                    <?php endforeach; ?>
 
                 <?php else: ?>
 

@@ -1,8 +1,18 @@
-
+```php
 <?php
-require_once "config/database.php";
+require_once __DIR__ . "/config/database.php";
+
+function e($value) {
+    return htmlspecialchars((string) $value, ENT_QUOTES, "UTF-8");
+}
 
 $search = trim($_GET['search'] ?? '');
+$guides = [];
+$database_error = false;
+
+if (strlen($search) > 300) {
+    $search = substr($search, 0, 300);
+}
 
 if ($search !== '') {
     $stmt = $conn->prepare(
@@ -12,19 +22,42 @@ if ($search !== '') {
          ORDER BY id DESC"
     );
 
-    $term = "%" . $search . "%";
-    $stmt->bind_param("sss", $term, $term, $term);
+    if ($stmt) {
+        $term = "%" . $search . "%";
+        $stmt->bind_param("sss", $term, $term, $term);
+    } else {
+        $database_error = true;
+    }
 } else {
     $stmt = $conn->prepare(
         "SELECT id, title, category, content, image, created_at
          FROM farming_guides
          ORDER BY id DESC"
     );
+
+    if (!$stmt) {
+        $database_error = true;
+    }
 }
 
-$stmt->execute();
-$result = $stmt->get_result();
-$total_guides = $result->num_rows;
+if (!$database_error) {
+    if ($stmt->execute()) {
+        $result = $stmt->get_result();
+
+        if ($result) {
+            $guides = $result->fetch_all(MYSQLI_ASSOC);
+            $result->free();
+        } else {
+            $database_error = true;
+        }
+    } else {
+        $database_error = true;
+    }
+
+    $stmt->close();
+}
+
+$total_guides = count($guides);
 ?>
 
 <!DOCTYPE html>
@@ -32,6 +65,7 @@ $total_guides = $result->num_rows;
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Explore practical farming guides and agricultural knowledge for Ethiopian farmers.">
 
     <title>Farming Guides | AgroFarmer Ethiopia</title>
 
@@ -211,7 +245,8 @@ $total_guides = $result->num_rows;
             box-shadow: 0 10px 25px rgba(20, 60, 35, .08);
         }
 
-        .guide-image {
+        .guide-image,
+        .guide-placeholder {
             width: 100%;
             height: 205px;
             object-fit: cover;
@@ -220,8 +255,6 @@ $total_guides = $result->num_rows;
         }
 
         .guide-placeholder {
-            height: 205px;
-            background: #e8f0e6;
             display: flex;
             align-items: center;
             justify-content: center;
@@ -266,7 +299,8 @@ $total_guides = $result->num_rows;
             font-size: 12px;
         }
 
-        .empty {
+        .empty,
+        .database-error {
             background: white;
             border: 1px solid #e5ebe3;
             border-radius: 13px;
@@ -284,6 +318,11 @@ $total_guides = $result->num_rows;
             color: #365a40;
             font-family: 'Outfit', sans-serif;
             margin-bottom: 8px;
+        }
+
+        .database-error {
+            color: #a33b32;
+            border-color: #efc7c2;
         }
 
         footer {
@@ -364,13 +403,14 @@ $total_guides = $result->num_rows;
     </div>
 
     <section class="search-card">
-        <form method="GET" class="search-form">
+        <form method="GET" action="guides.php" class="search-form">
 
             <input
                 type="text"
                 name="search"
+                maxlength="300"
                 placeholder="Search by title, category or content..."
-                value="<?= htmlspecialchars($search) ?>"
+                value="<?= e($search) ?>"
             >
 
             <button type="submit" class="search-btn">
@@ -384,84 +424,98 @@ $total_guides = $result->num_rows;
         </form>
     </section>
 
-    <p class="results-info">
-        <?= $total_guides ?> farming guide(s) found.
-    </p>
+    <?php if ($database_error): ?>
 
-    <?php if ($total_guides > 0): ?>
-
-        <section class="guides-grid">
-
-            <?php while ($guide = $result->fetch_assoc()): ?>
-
-                <article class="guide-card">
-
-                    <?php
-                    $image_path = "";
-
-                    if (!empty($guide['image'])) {
-                        $image_name = basename($guide['image']);
-                        $candidate = "uploads/" . $image_name;
-
-                        if (is_file(__DIR__ . "/" . $candidate)) {
-                            $image_path = $candidate;
-                        }
-                    }
-                    ?>
-
-                    <?php if ($image_path !== ''): ?>
-
-                        <img
-                            src="<?= htmlspecialchars($image_path) ?>"
-                            alt="<?= htmlspecialchars($guide['title']) ?>"
-                            class="guide-image"
-                        >
-
-                    <?php else: ?>
-
-                        <div class="guide-placeholder">🌱</div>
-
-                    <?php endif; ?>
-
-                    <div class="guide-content">
-
-                        <span class="category">
-                            <?= htmlspecialchars($guide['category'] ?? 'General Agriculture') ?>
-                        </span>
-
-                        <h3>
-                            <?= htmlspecialchars($guide['title']) ?>
-                        </h3>
-
-                        <p class="guide-description">
-                            <?= htmlspecialchars($guide['content']) ?>
-                        </p>
-
-                        <div class="guide-date">
-                            Published:
-                            <?= date('d M Y', strtotime($guide['created_at'])) ?>
-                        </div>
-
-                    </div>
-
-                </article>
-
-            <?php endwhile; ?>
-
+        <section class="database-error">
+            <h3>Unable to Load Farming Guides</h3>
+            <p>Please try again later.</p>
         </section>
 
     <?php else: ?>
 
-        <section class="empty">
-            <div class="empty-icon">🌾</div>
+        <p class="results-info">
+            <?= $total_guides ?> farming guide(s) found.
+        </p>
 
-            <h3>No Farming Guides Found</h3>
+        <?php if ($total_guides > 0): ?>
 
-            <p>
-                No matching farming guides are available.
-                Please check again later.
-            </p>
-        </section>
+            <section class="guides-grid">
+
+                <?php foreach ($guides as $guide): ?>
+
+                    <article class="guide-card">
+
+                        <?php
+                        $image_path = "";
+                        $image_name = basename((string) ($guide['image'] ?? ''));
+
+                        if (
+                            $image_name !== '' &&
+                            preg_match('/\A[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|gif)\z/i', $image_name)
+                        ) {
+                            $candidate = __DIR__ . "/uploads/" . $image_name;
+
+                            if (is_file($candidate)) {
+                                $image_path = "uploads/" . rawurlencode($image_name);
+                            }
+                        }
+                        ?>
+
+                        <?php if ($image_path !== ''): ?>
+
+                            <img
+                                src="<?= e($image_path) ?>"
+                                alt="<?= e($guide['title']) ?>"
+                                class="guide-image"
+                                loading="lazy"
+                            >
+
+                        <?php else: ?>
+
+                            <div class="guide-placeholder">🌱</div>
+
+                        <?php endif; ?>
+
+                        <div class="guide-content">
+
+                            <span class="category">
+                                <?= e($guide['category'] ?: 'General Agriculture') ?>
+                            </span>
+
+                            <h3><?= e($guide['title']) ?></h3>
+
+                            <p class="guide-description"><?= e($guide['content']) ?></p>
+
+                            <div class="guide-date">
+                                Published:
+                                <?php
+                                $timestamp = strtotime($guide['created_at'] ?? '');
+                                echo $timestamp !== false ? date('d M Y', $timestamp) : 'Date unavailable';
+                                ?>
+                            </div>
+
+                        </div>
+
+                    </article>
+
+                <?php endforeach; ?>
+
+            </section>
+
+        <?php else: ?>
+
+            <section class="empty">
+                <div class="empty-icon">🌾</div>
+
+                <h3>No Farming Guides Found</h3>
+
+                <p>
+                    No matching farming guides are available.
+                    Please check again later.
+                </p>
+            </section>
+
+        <?php endif; ?>
 
     <?php endif; ?>
 
@@ -475,6 +529,6 @@ $total_guides = $result->num_rows;
 </html>
 
 <?php
-$stmt->close();
 $conn->close();
 ?>
+```

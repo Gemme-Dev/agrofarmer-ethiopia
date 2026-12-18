@@ -1,11 +1,21 @@
 
 <?php
+// Configure secure sessions.
+ini_set("session.use_strict_mode", "1");
+
+session_set_cookie_params([
+    "httponly" => true,
+    "secure" => !empty($_SERVER["HTTPS"]) && $_SERVER["HTTPS"] !== "off",
+    "samesite" => "Lax",
+    "path" => "/"
+]);
+
 session_start();
 
+// Admin authorization.
 if (
     !isset($_SESSION["user_id"]) ||
-    !isset($_SESSION["role"]) ||
-    $_SESSION["role"] !== "admin"
+    ($_SESSION["role"] ?? "") !== "admin"
 ) {
     header("Location: login.php");
     exit;
@@ -13,60 +23,91 @@ if (
 
 require_once __DIR__ . "/../config/database.php";
 
+// Safe HTML output.
+function e($value): string {
+    return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
+}
+
+// Validate generated image filenames.
+function isValidCropImage($filename): bool {
+    return is_string($filename) &&
+        preg_match('/\A[a-f0-9]{32}\.(jpg|png|webp)\z/i', $filename);
+}
+
+// Safely remove an uploaded image.
+function removeCropImage($filename, $uploadDir): void {
+    if (!isValidCropImage($filename)) {
+        return;
+    }
+
+    $path = $uploadDir . $filename;
+
+    if (is_file($path)) {
+        @unlink($path);
+    }
+}
+
 $error = "";
 $success = "";
+$databaseError = false;
 
-// CSRF protection
+// CSRF protection.
 if (empty($_SESSION["csrf_token"])) {
     $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
 }
 
 $uploadDir = __DIR__ . "/../uploads/";
 
+// Create upload directory if necessary.
 if (!is_dir($uploadDir)) {
-    mkdir($uploadDir, 0755, true);
-}
-
-// Safely remove an uploaded image
-function removeCropImage($filename, $uploadDir) {
-    if (!empty($filename)) {
-        $safeName = basename($filename);
-        $path = $uploadDir . $safeName;
-
-        if (is_file($path)) {
-            unlink($path);
-        }
+    if (!mkdir($uploadDir, 0755, true) && !is_dir($uploadDir)) {
+        $error = "The image upload directory could not be created.";
     }
 }
 
-// Handle form submissions
+// Handle form submissions.
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
+    $submittedToken = $_POST["csrf_token"] ?? "";
+
     if (
-        !isset($_POST["csrf_token"]) ||
-        !hash_equals($_SESSION["csrf_token"], $_POST["csrf_token"])
+        !is_string($submittedToken) ||
+        !hash_equals($_SESSION["csrf_token"], $submittedToken)
     ) {
         $error = "Invalid request. Please refresh the page.";
     } else {
 
         $action = $_POST["action"] ?? "";
 
-        // ADD OR UPDATE CROP
+        // ADD OR UPDATE CROP.
         if ($action === "save") {
 
-            $id = (int)($_POST["crop_id"] ?? 0);
+            $id = filter_var(
+                $_POST["crop_id"] ?? 0,
+                FILTER_VALIDATE_INT
+            );
+
+            $id = ($id !== false && $id > 0) ? $id : 0;
+
             $cropName = trim($_POST["crop_name"] ?? "");
             $description = trim($_POST["description"] ?? "");
             $plantingSeason = trim($_POST["planting_season"] ?? "");
             $harvestSeason = trim($_POST["harvest_season"] ?? "");
 
-            if ($cropName === "") {
-                $error = "Please enter the crop name.";
+            if (
+                $cropName === "" ||
+                strlen($cropName) > 150 ||
+                strlen($description) > 10000 ||
+                strlen($plantingSeason) > 150 ||
+                strlen($harvestSeason) > 150
+            ) {
+                $error = "Please enter valid crop information. Check the field lengths.";
             } else {
 
                 $newImage = null;
+                $oldImage = "";
 
-                // Process optional image upload
+                // Process optional image upload.
                 if (
                     isset($_FILES["image"]) &&
                     $_FILES["image"]["error"] !== UPLOAD_ERR_NO_FILE
@@ -75,9 +116,14 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
                     if ($file["error"] !== UPLOAD_ERR_OK) {
                         $error = "Image upload failed.";
+                    } elseif (!is_uploaded_file($file["tmp_name"])) {
+                        $error = "Invalid uploaded file.";
                     } elseif ($file["size"] > 3 * 1024 * 1024) {
                         $error = "Image must be smaller than 3 MB.";
+                    } elseif ($file["size"] <= 0) {
+                        $error = "The uploaded image is empty.";
                     } else {
+
                         $finfo = new finfo(FILEINFO_MIME_TYPE);
                         $mime = $finfo->file($file["tmp_name"]);
 
@@ -90,6 +136,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                         if (!isset($allowedTypes[$mime])) {
                             $error = "Only JPG, PNG and WEBP images are allowed.";
                         } else {
+
                             $newImage = bin2hex(random_bytes(16))
                                 . "." . $allowedTypes[$mime];
 
@@ -106,26 +153,42 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
                 if ($error === "") {
 
+                    // UPDATE EXISTING CROP.
                     if ($id > 0) {
-
-                        // Find existing crop image
-                        $oldImage = "";
 
                         $check = $conn->prepare(
                             "SELECT image FROM crops WHERE id = ?"
                         );
-                        $check->bind_param("i", $id);
-                        $check->execute();
 
-                        $oldCrop = $check->get_result()->fetch_assoc();
-                        $check->close();
-
-                        if (!$oldCrop) {
-                            $error = "Crop not found.";
+                        if (!$check) {
+                            $error = "Could not check the selected crop.";
                         } else {
-                            $oldImage = $oldCrop["image"] ?? "";
+
+                            $check->bind_param("i", $id);
+
+                            if (!$check->execute()) {
+                                $error = "Could not load the selected crop.";
+                            } else {
+
+                                $result = $check->get_result();
+                                $oldCrop = $result
+                                    ? $result->fetch_assoc()
+                                    : null;
+
+                                if (!$oldCrop) {
+                                    $error = "Crop not found.";
+                                } else {
+                                    $oldImage = $oldCrop["image"] ?? "";
+                                }
+                            }
+
+                            $check->close();
+                        }
+
+                        if ($error === "") {
 
                             if ($newImage !== null) {
+
                                 $stmt = $conn->prepare(
                                     "UPDATE crops
                                      SET crop_name = ?,
@@ -136,16 +199,20 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                                      WHERE id = ?"
                                 );
 
-                                $stmt->bind_param(
-                                    "sssssi",
-                                    $cropName,
-                                    $description,
-                                    $plantingSeason,
-                                    $harvestSeason,
-                                    $newImage,
-                                    $id
-                                );
+                                if ($stmt) {
+                                    $stmt->bind_param(
+                                        "sssssi",
+                                        $cropName,
+                                        $description,
+                                        $plantingSeason,
+                                        $harvestSeason,
+                                        $newImage,
+                                        $id
+                                    );
+                                }
+
                             } else {
+
                                 $stmt = $conn->prepare(
                                     "UPDATE crops
                                      SET crop_name = ?,
@@ -155,35 +222,46 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                                      WHERE id = ?"
                                 );
 
-                                $stmt->bind_param(
-                                    "ssssi",
-                                    $cropName,
-                                    $description,
-                                    $plantingSeason,
-                                    $harvestSeason,
-                                    $id
-                                );
+                                if ($stmt) {
+                                    $stmt->bind_param(
+                                        "ssssi",
+                                        $cropName,
+                                        $description,
+                                        $plantingSeason,
+                                        $harvestSeason,
+                                        $id
+                                    );
+                                }
                             }
 
-                            if ($stmt->execute()) {
-                                if ($newImage !== null) {
-                                    removeCropImage($oldImage, $uploadDir);
-                                }
-
-                                $success = "Crop updated successfully!";
+                            if (!$stmt) {
+                                $error = "Could not prepare the crop update.";
                             } else {
-                                if ($newImage !== null) {
-                                    removeCropImage($newImage, $uploadDir);
+
+                                if ($stmt->execute()) {
+
+                                    if ($newImage !== null) {
+                                        removeCropImage($oldImage, $uploadDir);
+                                    }
+
+                                    $success = "Crop updated successfully!";
+
+                                } else {
+
+                                    if ($newImage !== null) {
+                                        removeCropImage($newImage, $uploadDir);
+                                    }
+
+                                    $error = "Could not update crop.";
                                 }
 
-                                $error = "Could not update crop.";
+                                $stmt->close();
                             }
-
-                            $stmt->close();
                         }
 
                     } else {
 
+                        // INSERT NEW CROP.
                         $imageValue = $newImage ?? "";
 
                         $stmt = $conn->prepare(
@@ -193,96 +271,171 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
                              VALUES (?, ?, ?, ?, ?)"
                         );
 
-                        $stmt->bind_param(
-                            "sssss",
-                            $cropName,
-                            $description,
-                            $plantingSeason,
-                            $harvestSeason,
-                            $imageValue
-                        );
-
-                        if ($stmt->execute()) {
-                            $success = "New crop added successfully!";
+                        if (!$stmt) {
+                            $error = "Could not prepare the crop insertion.";
                         } else {
-                            if ($newImage !== null) {
-                                removeCropImage($newImage, $uploadDir);
+
+                            $stmt->bind_param(
+                                "sssss",
+                                $cropName,
+                                $description,
+                                $plantingSeason,
+                                $harvestSeason,
+                                $imageValue
+                            );
+
+                            if ($stmt->execute()) {
+                                $success = "New crop added successfully!";
+                            } else {
+
+                                if ($newImage !== null) {
+                                    removeCropImage($newImage, $uploadDir);
+                                }
+
+                                $error = "Could not add crop.";
                             }
 
-                            $error = "Could not add crop.";
+                            $stmt->close();
                         }
-
-                        $stmt->close();
                     }
+                }
+
+                // Clean up a newly uploaded image after a failed operation.
+                if ($error !== "" && $newImage !== null) {
+                    removeCropImage($newImage, $uploadDir);
                 }
             }
         }
 
-        // DELETE CROP
+        // DELETE CROP.
         elseif ($action === "delete") {
 
-            $id = (int)($_POST["crop_id"] ?? 0);
+            $id = filter_var(
+                $_POST["crop_id"] ?? 0,
+                FILTER_VALIDATE_INT
+            );
 
-            if ($id > 0) {
+            $id = ($id !== false && $id > 0) ? $id : 0;
+
+            if ($id <= 0) {
+                $error = "Invalid crop selected.";
+            } else {
 
                 $stmt = $conn->prepare(
                     "SELECT image FROM crops WHERE id = ?"
                 );
-                $stmt->bind_param("i", $id);
-                $stmt->execute();
 
-                $crop = $stmt->get_result()->fetch_assoc();
-                $stmt->close();
+                $crop = null;
 
-                if ($crop) {
+                if (!$stmt) {
+                    $error = "Could not prepare the crop lookup.";
+                } else {
+
+                    $stmt->bind_param("i", $id);
+
+                    if (!$stmt->execute()) {
+                        $error = "Could not find the selected crop.";
+                    } else {
+
+                        $result = $stmt->get_result();
+                        $crop = $result
+                            ? $result->fetch_assoc()
+                            : null;
+
+                        if (!$crop) {
+                            $error = "Crop not found.";
+                        }
+                    }
+
+                    $stmt->close();
+                }
+
+                if ($error === "" && $crop) {
 
                     $delete = $conn->prepare(
                         "DELETE FROM crops WHERE id = ?"
                     );
-                    $delete->bind_param("i", $id);
 
-                    if ($delete->execute()) {
-                        removeCropImage($crop["image"], $uploadDir);
-                        $success = "Crop deleted successfully!";
+                    if (!$delete) {
+                        $error = "Could not prepare the crop deletion.";
                     } else {
-                        $error = "Could not delete crop.";
+
+                        $delete->bind_param("i", $id);
+
+                        if ($delete->execute()) {
+                            removeCropImage(
+                                $crop["image"] ?? "",
+                                $uploadDir
+                            );
+
+                            $success = "Crop deleted successfully!";
+                        } else {
+                            $error = "Could not delete crop.";
+                        }
+
+                        $delete->close();
                     }
-
-                    $delete->close();
-
-                } else {
-                    $error = "Crop not found.";
                 }
-
-            } else {
-                $error = "Invalid crop selected.";
             }
+        } else {
+            $error = "Invalid form action.";
+        }
+
+        // Rotate CSRF token.
+        $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+    }
+}
+
+// Load crop for editing.
+$editCrop = null;
+
+if (isset($_GET["edit"])) {
+
+    $editId = filter_var($_GET["edit"], FILTER_VALIDATE_INT);
+
+    if ($editId !== false && $editId > 0) {
+
+        $stmt = $conn->prepare(
+            "SELECT * FROM crops WHERE id = ?"
+        );
+
+        if ($stmt) {
+
+            $stmt->bind_param("i", $editId);
+
+            if ($stmt->execute()) {
+                $result = $stmt->get_result();
+
+                $editCrop = $result
+                    ? $result->fetch_assoc()
+                    : null;
+            }
+
+            $stmt->close();
         }
     }
 }
 
-// Load crop for editing
-$editCrop = null;
+// Load all crops.
+$crops = [];
+$totalCrops = 0;
 
-if (isset($_GET["edit"])) {
-    $editId = (int)$_GET["edit"];
-
-    $stmt = $conn->prepare(
-        "SELECT * FROM crops WHERE id = ?"
-    );
-    $stmt->bind_param("i", $editId);
-    $stmt->execute();
-
-    $editCrop = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
-}
-
-// Load all crops
 $cropsResult = $conn->query(
     "SELECT * FROM crops ORDER BY id DESC"
 );
 
-$totalCrops = $cropsResult->num_rows;
+if ($cropsResult) {
+
+    while ($crop = $cropsResult->fetch_assoc()) {
+        $crops[] = $crop;
+    }
+
+    $totalCrops = count($crops);
+    $cropsResult->free();
+
+} else {
+    $databaseError = true;
+}
 
 ?>
 
@@ -442,6 +595,14 @@ $totalCrops = $cropsResult->num_rows;
             color: #a32121;
         }
 
+        .warning {
+            background: #fff3cd;
+            color: #765b00;
+            padding: 13px;
+            border-radius: 7px;
+            margin: 15px 0;
+        }
+
         .table-wrapper {
             overflow-x: auto;
         }
@@ -519,13 +680,19 @@ $totalCrops = $cropsResult->num_rows;
 
     <?php if ($success): ?>
         <div class="message success">
-            <?php echo htmlspecialchars($success); ?>
+            <?php echo e($success); ?>
         </div>
     <?php endif; ?>
 
     <?php if ($error): ?>
         <div class="message error">
-            <?php echo htmlspecialchars($error); ?>
+            <?php echo e($error); ?>
+        </div>
+    <?php endif; ?>
+
+    <?php if ($databaseError): ?>
+        <div class="warning">
+            Could not load crop records. Please check your database connection.
         </div>
     <?php endif; ?>
 
@@ -537,13 +704,19 @@ $totalCrops = $cropsResult->num_rows;
 
         <form method="POST" enctype="multipart/form-data">
 
-            <input type="hidden" name="csrf_token"
-                   value="<?php echo htmlspecialchars($_SESSION["csrf_token"]); ?>">
+            <input
+                type="hidden"
+                name="csrf_token"
+                value="<?php echo e($_SESSION["csrf_token"]); ?>"
+            >
 
             <input type="hidden" name="action" value="save">
 
-            <input type="hidden" name="crop_id"
-                   value="<?php echo (int)($editCrop["id"] ?? 0); ?>">
+            <input
+                type="hidden"
+                name="crop_id"
+                value="<?php echo (int)($editCrop["id"] ?? 0); ?>"
+            >
 
             <div class="form-grid">
 
@@ -555,7 +728,8 @@ $totalCrops = $cropsResult->num_rows;
                         id="crop_name"
                         name="crop_name"
                         placeholder="Example: Coffee"
-                        value="<?php echo htmlspecialchars($editCrop["crop_name"] ?? ""); ?>"
+                        maxlength="150"
+                        value="<?php echo e($editCrop["crop_name"] ?? ""); ?>"
                         required
                     >
                 </div>
@@ -568,7 +742,8 @@ $totalCrops = $cropsResult->num_rows;
                         id="planting_season"
                         name="planting_season"
                         placeholder="Example: June - August"
-                        value="<?php echo htmlspecialchars($editCrop["planting_season"] ?? ""); ?>"
+                        maxlength="150"
+                        value="<?php echo e($editCrop["planting_season"] ?? ""); ?>"
                     >
                 </div>
 
@@ -580,7 +755,8 @@ $totalCrops = $cropsResult->num_rows;
                         id="harvest_season"
                         name="harvest_season"
                         placeholder="Example: October - December"
-                        value="<?php echo htmlspecialchars($editCrop["harvest_season"] ?? ""); ?>"
+                        maxlength="150"
+                        value="<?php echo e($editCrop["harvest_season"] ?? ""); ?>"
                     >
                 </div>
 
@@ -596,11 +772,16 @@ $totalCrops = $cropsResult->num_rows;
 
                     <small>Maximum image size: 3 MB.</small>
 
-                    <?php if (!empty($editCrop["image"])): ?>
+                    <?php
+                    $currentImage = $editCrop["image"] ?? "";
+
+                    if (isValidCropImage($currentImage)):
+                    ?>
                         <p>Current image:</p>
+
                         <img
                             class="crop-image"
-                            src="../uploads/<?php echo rawurlencode(basename($editCrop["image"])); ?>"
+                            src="../uploads/<?php echo e(rawurlencode($currentImage)); ?>"
                             alt="Current crop image"
                         >
                     <?php endif; ?>
@@ -612,8 +793,9 @@ $totalCrops = $cropsResult->num_rows;
                     <textarea
                         id="description"
                         name="description"
+                        maxlength="10000"
                         placeholder="Enter crop information..."
-                    ><?php echo htmlspecialchars($editCrop["description"] ?? ""); ?></textarea>
+                    ><?php echo e($editCrop["description"] ?? ""); ?></textarea>
                 </div>
 
                 <div class="form-group full">
@@ -658,20 +840,28 @@ $totalCrops = $cropsResult->num_rows;
 
                 <tbody>
 
-                <?php if ($totalCrops > 0): ?>
+                <?php if ($databaseError): ?>
 
-                    <?php while ($crop = $cropsResult->fetch_assoc()): ?>
+                    <tr>
+                        <td colspan="6">
+                            Crop records could not be loaded.
+                        </td>
+                    </tr>
+
+                <?php elseif ($totalCrops > 0): ?>
+
+                    <?php foreach ($crops as $crop): ?>
 
                         <tr>
                             <td><?php echo (int)$crop["id"]; ?></td>
 
                             <td>
-                                <?php if (!empty($crop["image"])): ?>
+                                <?php if (isValidCropImage($crop["image"] ?? "")): ?>
 
                                     <img
                                         class="crop-image"
-                                        src="../uploads/<?php echo rawurlencode(basename($crop["image"])); ?>"
-                                        alt="<?php echo htmlspecialchars($crop["crop_name"]); ?>"
+                                        src="../uploads/<?php echo e(rawurlencode($crop["image"])); ?>"
+                                        alt="<?php echo e($crop["crop_name"]); ?>"
                                     >
 
                                 <?php else: ?>
@@ -681,16 +871,16 @@ $totalCrops = $cropsResult->num_rows;
 
                             <td>
                                 <strong>
-                                    <?php echo htmlspecialchars($crop["crop_name"]); ?>
+                                    <?php echo e($crop["crop_name"]); ?>
                                 </strong>
                             </td>
 
                             <td>
-                                <?php echo htmlspecialchars($crop["planting_season"] ?? ""); ?>
+                                <?php echo e($crop["planting_season"] ?? ""); ?>
                             </td>
 
                             <td>
-                                <?php echo htmlspecialchars($crop["harvest_season"] ?? ""); ?>
+                                <?php echo e($crop["harvest_season"] ?? ""); ?>
                             </td>
 
                             <td>
@@ -703,16 +893,28 @@ $totalCrops = $cropsResult->num_rows;
                                         Edit
                                     </a>
 
-                                    <form method="POST"
-                                          onsubmit="return confirm('Are you sure you want to delete this crop?');">
+                                    <form
+                                        method="POST"
+                                        onsubmit="return confirm('Are you sure you want to delete this crop?');"
+                                    >
 
-                                        <input type="hidden" name="csrf_token"
-                                               value="<?php echo htmlspecialchars($_SESSION["csrf_token"]); ?>">
+                                        <input
+                                            type="hidden"
+                                            name="csrf_token"
+                                            value="<?php echo e($_SESSION["csrf_token"]); ?>"
+                                        >
 
-                                        <input type="hidden" name="action" value="delete">
+                                        <input
+                                            type="hidden"
+                                            name="action"
+                                            value="delete"
+                                        >
 
-                                        <input type="hidden" name="crop_id"
-                                               value="<?php echo (int)$crop["id"]; ?>">
+                                        <input
+                                            type="hidden"
+                                            name="crop_id"
+                                            value="<?php echo (int)$crop["id"]; ?>"
+                                        >
 
                                         <button type="submit" class="btn-delete">
                                             Delete
@@ -724,7 +926,7 @@ $totalCrops = $cropsResult->num_rows;
                             </td>
                         </tr>
 
-                    <?php endwhile; ?>
+                    <?php endforeach; ?>
 
                 <?php else: ?>
 

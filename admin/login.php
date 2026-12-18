@@ -1,63 +1,156 @@
 
 <?php
+
+// SESSION SECURITY
+ini_set("session.use_strict_mode", "1");
+
+$isHttps = !empty($_SERVER["HTTPS"]) && $_SERVER["HTTPS"] !== "off";
+
+session_set_cookie_params([
+    "httponly" => true,
+    "secure" => $isHttps,
+    "samesite" => "Lax",
+    "path" => "/"
+]);
+
 session_start();
 
 require_once __DIR__ . "/../config/database.php";
 
 $error = "";
 
+// Redirect an already authenticated administrator.
+if (
+    isset($_SESSION["user_id"]) &&
+    ($_SESSION["role"] ?? "") === "admin"
+) {
+    header("Location: dashboard.php");
+    exit;
+}
+
+// CSRF TOKEN
+if (empty($_SESSION["csrf_token"])) {
+    $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+}
+
+// LOGIN PROCESS
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
-    $email = trim($_POST["email"] ?? "");
-    $password = $_POST["password"] ?? "";
 
-    if (empty($email) || empty($password)) {
-        $error = "Please enter your email and password.";
+    $submittedToken = $_POST["csrf_token"] ?? "";
+
+    if (
+        !is_string($submittedToken) ||
+        !hash_equals($_SESSION["csrf_token"], $submittedToken)
+    ) {
+
+        $error = "Invalid request. Please refresh the page and try again.";
+
     } else {
-        $stmt = $conn->prepare(
-            "SELECT id, full_name, email, password, role
-             FROM users
-             WHERE email = ? AND role = 'admin'
-             LIMIT 1"
-        );
 
-        $stmt->bind_param("s", $email);
-        $stmt->execute();
+        $email = trim($_POST["email"] ?? "");
+        $password = $_POST["password"] ?? "";
 
-        $result = $stmt->get_result();
+        if (
+            !is_string($email) ||
+            !is_string($password) ||
+            $email === "" ||
+            $password === ""
+        ) {
 
-        if ($result->num_rows === 1) {
-            $admin = $result->fetch_assoc();
+            $error = "Please enter your email and password.";
 
-            if (password_verify($password, $admin["password"])) {
-                session_regenerate_id(true);
+        } elseif (
+            strlen($email) > 150 ||
+            strlen($password) > 1024 ||
+            !filter_var($email, FILTER_VALIDATE_EMAIL)
+        ) {
 
-                $_SESSION["user_id"] = $admin["id"];
-                $_SESSION["full_name"] = $admin["full_name"];
-                $_SESSION["email"] = $admin["email"];
-                $_SESSION["role"] = "admin";
+            $error = "Invalid administrator email or password.";
 
-                header("Location: dashboard.php");
-                exit;
+        } else {
+
+            $stmt = $conn->prepare(
+                "SELECT id, full_name, email, password
+                 FROM users
+                 WHERE email = ? AND role = 'admin'
+                 LIMIT 1"
+            );
+
+            if ($stmt) {
+
+                $stmt->bind_param("s", $email);
+
+                if ($stmt->execute()) {
+
+                    $result = $stmt->get_result();
+
+                    if ($result && $result->num_rows === 1) {
+
+                        $admin = $result->fetch_assoc();
+
+                        if (password_verify($password, $admin["password"])) {
+
+                            // Prevent session fixation.
+                            session_regenerate_id(true);
+
+                            $_SESSION["user_id"] = (int)$admin["id"];
+                            $_SESSION["full_name"] = $admin["full_name"];
+                            $_SESSION["email"] = $admin["email"];
+                            $_SESSION["role"] = "admin";
+
+                            // Rotate CSRF token after login.
+                            $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+
+                            $result->free();
+                            $stmt->close();
+
+                            header("Location: dashboard.php");
+                            exit;
+                        }
+                    }
+
+                    if ($result) {
+                        $result->free();
+                    }
+
+                    $error = "Invalid administrator email or password.";
+
+                } else {
+
+                    $error = "Login could not be completed. Please try again.";
+
+                }
+
+                $stmt->close();
+
+            } else {
+
+                $error = "Login could not be completed. Please try again.";
+
             }
         }
-
-        $error = "Invalid administrator email or password.";
-        $stmt->close();
     }
 }
+
 ?>
 
 <!DOCTYPE html>
 <html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Admin Login | Agrofarmer Ethiopia</title>
 
-    <link rel="stylesheet"
-          href="../assets/css/style.css">
+<head>
+
+    <meta charset="UTF-8">
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <meta name="description" content="Administrator login for AgroFarmer Ethiopia.">
+
+    <title>Admin Login | AgroFarmer Ethiopia</title>
+
+    <link rel="stylesheet" href="../assets/css/style.css">
 
     <style>
+
         body {
             margin: 0;
             min-height: 100vh;
@@ -134,7 +227,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             color: #237a3b;
             text-decoration: none;
         }
+
     </style>
+
 </head>
 
 <body>
@@ -145,13 +240,21 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
     <p>Sign in to manage the platform.</p>
 
-    <?php if (!empty($error)): ?>
+    <?php if ($error !== ""): ?>
+
         <div class="error">
-            <?php echo htmlspecialchars($error); ?>
+            <?php echo htmlspecialchars($error, ENT_QUOTES, "UTF-8"); ?>
         </div>
+
     <?php endif; ?>
 
     <form method="POST" action="">
+
+        <input
+            type="hidden"
+            name="csrf_token"
+            value="<?php echo htmlspecialchars($_SESSION["csrf_token"], ENT_QUOTES, "UTF-8"); ?>"
+        >
 
         <label for="email">Administrator Email</label>
 
@@ -160,6 +263,8 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             id="email"
             name="email"
             placeholder="admin@agrofarmer.local"
+            maxlength="150"
+            autocomplete="username"
             required
         >
 
@@ -170,10 +275,13 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             id="password"
             name="password"
             placeholder="Enter administrator password"
+            autocomplete="current-password"
             required
         >
 
-        <button type="submit">Login to Admin Dashboard</button>
+        <button type="submit">
+            Login to Admin Dashboard
+        </button>
 
     </form>
 
@@ -185,3 +293,7 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
 
 </body>
 </html>
+
+<?php
+$conn->close();
+?>

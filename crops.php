@@ -2,23 +2,66 @@
 <?php
 require_once __DIR__ . "/config/database.php";
 
+// Helper function for safe HTML output
+function e($value) {
+    return htmlspecialchars((string) $value, ENT_QUOTES, "UTF-8");
+}
+
+// Initialize crops
+$crops = [];
+$database_error = false;
+
+// Retrieve crop information
 $stmt = $conn->prepare(
     "SELECT id, crop_name, description, planting_season, harvest_season, image
-     FROM crops ORDER BY crop_name ASC"
+     FROM crops
+     ORDER BY crop_name ASC"
 );
-$stmt->execute();
-$crops = $stmt->get_result();
+
+if ($stmt) {
+
+    if ($stmt->execute()) {
+
+        $result = $stmt->get_result();
+
+        if ($result) {
+            while ($crop = $result->fetch_assoc()) {
+                $crops[] = $crop;
+            }
+            $result->free();
+        } else {
+            $database_error = true;
+        }
+
+    } else {
+        $database_error = true;
+    }
+
+    $stmt->close();
+
+} else {
+    $database_error = true;
+}
 ?>
 
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
+
     <meta charset="UTF-8">
+
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
     <title>Ethiopian Crops | Agrofarmer Ethiopia</title>
+
+    <meta name="description"
+          content="Explore Ethiopian crops, planting seasons, harvest seasons and agricultural information on Agrofarmer Ethiopia.">
+
     <link rel="stylesheet" href="assets/css/style.css">
 
     <style>
+
         body {
             background: #f4f7f2;
             font-family: Arial, sans-serif;
@@ -94,73 +137,134 @@ $crops = $stmt->get_result();
             background: white;
             padding: 35px;
             border-radius: 10px;
+            grid-column: 1 / -1;
         }
+
+        .database-error {
+            text-align: center;
+            background: #fde8e8;
+            color: #a12626;
+            padding: 25px;
+            border-radius: 10px;
+            grid-column: 1 / -1;
+        }
+
     </style>
+
 </head>
 
 <body>
 
 <header class="page-header">
+
     <h1>Explore Ethiopian Crops</h1>
+
     <p>Discover crops cultivated across Ethiopia.</p>
+
 </header>
 
 <main class="crops-container">
 
-    <a href="index.php" class="back-button">← Back to Homepage</a>
+    <a href="index.php" class="back-button">
+        ← Back to Homepage
+    </a>
 
     <div class="crops-grid">
 
-        <?php if ($crops->num_rows > 0): ?>
+        <?php if ($database_error): ?>
 
-            <?php while ($crop = $crops->fetch_assoc()): ?>
+            <div class="database-error">
+
+                <h2>Unable to Load Crop Information</h2>
+
+                <p>
+                    Something went wrong while retrieving crop information.
+                    Please try again later.
+                </p>
+
+            </div>
+
+        <?php elseif (!empty($crops)): ?>
+
+            <?php foreach ($crops as $crop): ?>
 
                 <article class="crop-card">
 
-                    <?php if (!empty($crop["image"])): ?>
+                    <?php
+                    // Only allow simple image filenames
+                    $image_name = basename((string) ($crop["image"] ?? ""));
+
+                    $valid_image = (
+                        $image_name !== "" &&
+                        $image_name === ($crop["image"] ?? "") &&
+                        preg_match('/\A[a-zA-Z0-9_-]+\.(jpg|jpeg|png|webp|gif)\z/i', $image_name)
+                    );
+                    ?>
+
+                    <?php if ($valid_image): ?>
+
                         <img
                             class="crop-image"
-                            src="uploads/<?= htmlspecialchars($crop["image"]) ?>"
-                            alt="<?= htmlspecialchars($crop["crop_name"]) ?>"
+                            src="uploads/<?= e(rawurlencode($image_name)) ?>"
+                            alt="<?= e($crop["crop_name"]) ?>"
+                            loading="lazy"
                         >
+
                     <?php else: ?>
+
                         <div class="crop-image"
-                             style="display:flex;align-items:center;justify-content:center;font-size:65px;">
+                             style="display:flex;align-items:center;justify-content:center;font-size:65px;"
+                             role="img"
+                             aria-label="Crop illustration">
+
                             🌾
+
                         </div>
+
                     <?php endif; ?>
 
                     <div class="crop-content">
 
                         <h2>
-                            <?= htmlspecialchars($crop["crop_name"]) ?>
+                            <?= e($crop["crop_name"]) ?>
                         </h2>
 
                         <p>
-                            <?= htmlspecialchars($crop["description"] ?? "") ?>
+                            <?= e($crop["description"] ?? "") ?>
                         </p>
 
                         <p>
+
                             <strong>Planting season:</strong><br>
-                            <?= htmlspecialchars($crop["planting_season"] ?? "Not specified") ?>
+
+                            <?= e($crop["planting_season"] ?? "Not specified") ?>
+
                         </p>
 
                         <p>
+
                             <strong>Harvest season:</strong><br>
-                            <?= htmlspecialchars($crop["harvest_season"] ?? "Not specified") ?>
+
+                            <?= e($crop["harvest_season"] ?? "Not specified") ?>
+
                         </p>
 
                     </div>
 
                 </article>
 
-            <?php endwhile; ?>
+            <?php endforeach; ?>
 
         <?php else: ?>
 
             <div class="no-crops">
+
                 <h2>No crops available yet.</h2>
-                <p>Crop information will appear here when added.</p>
+
+                <p>
+                    Crop information will appear here when added.
+                </p>
+
             </div>
 
         <?php endif; ?>
@@ -170,8 +274,9 @@ $crops = $stmt->get_result();
 </main>
 
 </body>
+
 </html>
 
 <?php
-$stmt->close();
+$conn->close();
 ?>

@@ -1,8 +1,18 @@
-
+```php
 <?php
-require_once "config/database.php";
+require_once __DIR__ . "/config/database.php";
+
+function e($value) {
+    return htmlspecialchars((string) $value, ENT_QUOTES, "UTF-8");
+}
 
 $search = trim($_GET['search'] ?? '');
+$prices = [];
+$database_error = false;
+
+if (strlen($search) > 300) {
+    $search = substr($search, 0, 300);
+}
 
 if ($search !== '') {
     $stmt = $conn->prepare(
@@ -12,19 +22,42 @@ if ($search !== '') {
          ORDER BY recorded_at DESC, id DESC"
     );
 
-    $term = "%" . $search . "%";
-    $stmt->bind_param("ss", $term, $term);
+    if ($stmt) {
+        $term = "%" . $search . "%";
+        $stmt->bind_param("ss", $term, $term);
+    } else {
+        $database_error = true;
+    }
 } else {
     $stmt = $conn->prepare(
         "SELECT id, crop_name, market_location, price, unit, recorded_at
          FROM market_prices
          ORDER BY recorded_at DESC, id DESC"
     );
+
+    if (!$stmt) {
+        $database_error = true;
+    }
 }
 
-$stmt->execute();
-$result = $stmt->get_result();
-$total_prices = $result->num_rows;
+if (!$database_error) {
+    if ($stmt->execute()) {
+        $result = $stmt->get_result();
+
+        if ($result) {
+            $prices = $result->fetch_all(MYSQLI_ASSOC);
+            $result->free();
+        } else {
+            $database_error = true;
+        }
+    } else {
+        $database_error = true;
+    }
+
+    $stmt->close();
+}
+
+$total_prices = count($prices);
 ?>
 
 <!DOCTYPE html>
@@ -32,6 +65,7 @@ $total_prices = $result->num_rows;
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="Explore recorded agricultural market prices and crop price information for Ethiopian farmers.">
 
     <title>Agricultural Market Prices | AgroFarmer Ethiopia</title>
 
@@ -270,6 +304,15 @@ $total_prices = $result->num_rows;
             line-height: 1.7;
         }
 
+        .database-error {
+            text-align: center;
+            padding: 55px 20px;
+            color: #a33b32;
+            background: #fff;
+            border: 1px solid #efc7c2;
+            border-radius: 13px;
+        }
+
         footer {
             background: #123d2a;
             color: #dce9df;
@@ -314,6 +357,7 @@ $total_prices = $result->num_rows;
         <div class="nav-links">
             <a href="index.php">Home</a>
             <a href="crops.php">Crops</a>
+            <a href="guides.php">Farming Guides</a>
             <a href="market.php">Market Prices</a>
             <a href="farmer/login.php">Farmer Login</a>
         </div>
@@ -337,13 +381,14 @@ $total_prices = $result->num_rows;
     </div>
 
     <section class="search-card">
-        <form method="GET" class="search-form">
+        <form method="GET" action="market.php" class="search-form">
 
             <input
                 type="text"
                 name="search"
+                maxlength="300"
                 placeholder="Search crop or market location..."
-                value="<?= htmlspecialchars($search) ?>"
+                value="<?= e($search) ?>"
             >
 
             <button type="submit" class="search-btn">
@@ -357,88 +402,104 @@ $total_prices = $result->num_rows;
         </form>
     </section>
 
-    <p class="results-info">
-        <?= $total_prices ?> price record(s) found.
-    </p>
+    <?php if ($database_error): ?>
 
-    <section class="table-card">
+        <section class="database-error">
+            <h3>Unable to Load Market Prices</h3>
+            <p>Please try again later.</p>
+        </section>
 
-        <?php if ($total_prices > 0): ?>
+    <?php else: ?>
 
-            <div class="table-wrapper">
-                <table>
+        <p class="results-info">
+            <?= $total_prices ?> price record(s) found.
+        </p>
 
-                    <thead>
-                        <tr>
-                            <th>No.</th>
-                            <th>Crop Name</th>
-                            <th>Market Location</th>
-                            <th>Price (ETB)</th>
-                            <th>Unit</th>
-                            <th>Recorded Date</th>
-                        </tr>
-                    </thead>
+        <section class="table-card">
 
-                    <tbody>
+            <?php if ($total_prices > 0): ?>
 
-                        <?php $number = 1; ?>
+                <div class="table-wrapper">
+                    <table>
 
-                        <?php while ($item = $result->fetch_assoc()): ?>
-
+                        <thead>
                             <tr>
-                                <td><?= $number++ ?></td>
-
-                                <td class="crop-name">
-                                    <?= htmlspecialchars($item['crop_name']) ?>
-                                </td>
-
-                                <td>
-                                    <?= htmlspecialchars($item['market_location'] ?? 'Not specified') ?>
-                                </td>
-
-                                <td class="price">
-                                    <?= number_format((float)$item['price'], 2) ?> ETB
-                                </td>
-
-                                <td class="unit">
-                                    Per <?= htmlspecialchars($item['unit']) ?>
-                                </td>
-
-                                <td>
-                                    <?= date('d M Y', strtotime($item['recorded_at'])) ?>
-                                </td>
+                                <th>No.</th>
+                                <th>Crop Name</th>
+                                <th>Market Location</th>
+                                <th>Price (ETB)</th>
+                                <th>Unit</th>
+                                <th>Recorded Date</th>
                             </tr>
+                        </thead>
 
-                        <?php endwhile; ?>
+                        <tbody>
 
-                    </tbody>
+                            <?php $number = 1; ?>
 
-                </table>
-            </div>
+                            <?php foreach ($prices as $item): ?>
 
-        <?php else: ?>
+                                <tr>
+                                    <td><?= $number++ ?></td>
 
-            <div class="empty">
-                <div class="empty-icon">🌾</div>
+                                    <td class="crop-name">
+                                        <?= e($item['crop_name']) ?>
+                                    </td>
 
-                <h3>No Market Prices Found</h3>
+                                    <td>
+                                        <?= e($item['market_location'] ?: 'Not specified') ?>
+                                    </td>
 
-                <p>
-                    There are currently no matching market price records.
-                    Please check again later.
-                </p>
-            </div>
+                                    <td class="price">
+                                        <?= number_format((float) $item['price'], 2) ?> ETB
+                                    </td>
 
-        <?php endif; ?>
+                                    <td class="unit">
+                                        Per <?= e($item['unit']) ?>
+                                    </td>
 
-    </section>
+                                    <td>
+                                        <?php
+                                        $timestamp = strtotime($item['recorded_at'] ?? '');
+                                        echo $timestamp !== false
+                                            ? e(date('d M Y', $timestamp))
+                                            : 'Date unavailable';
+                                        ?>
+                                    </td>
+                                </tr>
 
-    <div class="notice">
-        <strong>Important:</strong> These prices are records entered by the
-        administrator. They are not guaranteed to represent current market
-        prices. Always confirm prices with your local market before making
-        buying or selling decisions.
-    </div>
+                            <?php endforeach; ?>
+
+                        </tbody>
+
+                    </table>
+                </div>
+
+            <?php else: ?>
+
+                <div class="empty">
+                    <div class="empty-icon">🌾</div>
+
+                    <h3>No Market Prices Found</h3>
+
+                    <p>
+                        There are currently no matching market price records.
+                        Please check again later.
+                    </p>
+                </div>
+
+            <?php endif; ?>
+
+        </section>
+
+        <div class="notice">
+            <strong>Important:</strong> These prices are records entered by the
+            administrator. They are not guaranteed to represent current market
+            prices. Always confirm prices with your local market before making
+            buying or selling decisions.
+        </div>
+
+    <?php endif; ?>
 
 </main>
 
@@ -450,6 +511,6 @@ $total_prices = $result->num_rows;
 </html>
 
 <?php
-$stmt->close();
 $conn->close();
 ?>
+```

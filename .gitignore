@@ -2,6 +2,11 @@
 # Local database configuration
 /config/database.php
 
+# Environment and secret files
+.env
+.env.*
+!.env.example
+
 # Temporary diagnostic files
 /test.php
 /db-test.php
@@ -15,6 +20,10 @@
 *.tmp
 *.bak
 
+# PHP temporary files
+*.cache
+*.pid
+
 # Operating system files
 .DS_Store
 Thumbs.db
@@ -23,3 +32,8 @@ desktop.ini
 # Git and editor files
 .vscode/
 .idea/
+
+# Backup files
+*~
+*.swp
+*.swo

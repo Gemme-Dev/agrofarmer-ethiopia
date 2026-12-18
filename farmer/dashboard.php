@@ -1,41 +1,111 @@
 
 <?php
+
+// --------------------------------------------------
+// 1. SECURE SESSION CONFIGURATION
+// --------------------------------------------------
+
+ini_set("session.use_strict_mode", "1");
+
+session_set_cookie_params([
+    "lifetime" => 0,
+    "path" => "/",
+    "secure" => !empty($_SERVER["HTTPS"]) && $_SERVER["HTTPS"] !== "off",
+    "httponly" => true,
+    "samesite" => "Lax"
+]);
+
 session_start();
 
-if (!isset($_SESSION['user_id']) || ($_SESSION['role'] ?? '') !== 'farmer') {
+// --------------------------------------------------
+// 2. CHECK FARMER LOGIN AND ROLE
+// --------------------------------------------------
+
+if (
+    !isset($_SESSION["user_id"]) ||
+    ($_SESSION["role"] ?? "") !== "farmer"
+) {
     header("Location: login.php");
     exit;
 }
 
-require_once "../config/database.php";
+// --------------------------------------------------
+// 3. DATABASE CONNECTION
+// --------------------------------------------------
 
-$user_id = (int) $_SESSION['user_id'];
-$full_name = $_SESSION['full_name'] ?? 'Farmer';
-$email = $_SESSION['email'] ?? '';
+require_once __DIR__ . "/../config/database.php";
 
-// Get farmer account information
+$user_id = (int) $_SESSION["user_id"];
+
+$full_name = "Farmer";
+$email = "";
+
+// --------------------------------------------------
+// 4. GET FARMER ACCOUNT INFORMATION
+// --------------------------------------------------
+
 $stmt = $conn->prepare(
     "SELECT full_name, email, phone, created_at
      FROM users
      WHERE id = ? AND role = 'farmer'
      LIMIT 1"
 );
+
 $stmt->bind_param("i", $user_id);
 $stmt->execute();
-$farmer = $stmt->get_result()->fetch_assoc();
+
+$result = $stmt->get_result();
+$farmer = $result->fetch_assoc();
+
 $stmt->close();
 
+// If account does not exist, destroy session
 if (!$farmer) {
-    session_unset();
+
+    $_SESSION = [];
+
+    if (ini_get("session.use_cookies")) {
+        $params = session_get_cookie_params();
+
+        setcookie(
+            session_name(),
+            "",
+            [
+                "expires" => time() - 42000,
+                "path" => $params["path"],
+                "domain" => $params["domain"],
+                "secure" => $params["secure"],
+                "httponly" => $params["httponly"],
+                "samesite" => $params["samesite"] ?? "Lax"
+            ]
+        );
+    }
+
     session_destroy();
+
     header("Location: login.php");
     exit;
 }
 
-$full_name = $farmer['full_name'];
-$email = $farmer['email'];
+$full_name = $farmer["full_name"];
+$email = $farmer["email"];
 
-// Get latest market prices
+// --------------------------------------------------
+// 5. HELPER FUNCTION FOR SAFE OUTPUT
+// --------------------------------------------------
+
+function e($value) {
+    return htmlspecialchars(
+        (string) $value,
+        ENT_QUOTES,
+        "UTF-8"
+    );
+}
+
+// --------------------------------------------------
+// 6. GET LATEST MARKET PRICES
+// --------------------------------------------------
+
 $market_result = $conn->query(
     "SELECT crop_name, market_location, price, unit, recorded_at
      FROM market_prices
@@ -43,7 +113,10 @@ $market_result = $conn->query(
      LIMIT 5"
 );
 
-// Get latest farming guides
+// --------------------------------------------------
+// 7. GET LATEST FARMING GUIDES
+// --------------------------------------------------
+
 $guides_result = $conn->query(
     "SELECT title, category, created_at
      FROM farming_guides
@@ -51,23 +124,45 @@ $guides_result = $conn->query(
      LIMIT 5"
 );
 
-// Count available crops
-$crop_result = $conn->query("SELECT COUNT(*) AS total FROM crops");
-$total_crops = $crop_result->fetch_assoc()['total'];
+// --------------------------------------------------
+// 8. COUNT AVAILABLE CROPS
+// --------------------------------------------------
 
-// Count available guides
-$guide_count_result = $conn->query("SELECT COUNT(*) AS total FROM farming_guides");
-$total_guides = $guide_count_result->fetch_assoc()['total'];
+$crop_result = $conn->query(
+    "SELECT COUNT(*) AS total FROM crops"
+);
 
-// Count market records
-$market_count_result = $conn->query("SELECT COUNT(*) AS total FROM market_prices");
-$total_market_records = $market_count_result->fetch_assoc()['total'];
+$total_crops = (int) $crop_result->fetch_assoc()["total"];
+
+// --------------------------------------------------
+// 9. COUNT FARMING GUIDES
+// --------------------------------------------------
+
+$guide_count_result = $conn->query(
+    "SELECT COUNT(*) AS total FROM farming_guides"
+);
+
+$total_guides = (int) $guide_count_result->fetch_assoc()["total"];
+
+// --------------------------------------------------
+// 10. COUNT MARKET RECORDS
+// --------------------------------------------------
+
+$market_count_result = $conn->query(
+    "SELECT COUNT(*) AS total FROM market_prices"
+);
+
+$total_market_records = (int) $market_count_result->fetch_assoc()["total"];
+
 ?>
 
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
+
     <meta charset="UTF-8">
+
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <title>Farmer Dashboard | AgroFarmer Ethiopia</title>
@@ -75,6 +170,7 @@ $total_market_records = $market_count_result->fetch_assoc()['total'];
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
 
     <style>
+
         * {
             margin: 0;
             padding: 0;
@@ -410,7 +506,9 @@ $total_market_records = $market_count_result->fetch_assoc()['total'];
                 font-size: 25px;
             }
         }
+
     </style>
+
 </head>
 
 <body>
@@ -432,17 +530,20 @@ $total_market_records = $market_count_result->fetch_assoc()['total'];
 <main class="main">
 
     <div class="topbar">
+
         <div>
             <h1>Farmer Dashboard</h1>
             <p class="subtitle">Your agricultural information and resources.</p>
         </div>
 
         <a href="logout.php" class="logout-btn">Logout</a>
+
     </div>
 
     <section class="welcome">
+
         <h2>
-            Welcome, <?= htmlspecialchars($full_name) ?>! 🌱
+            Welcome, <?= e($full_name) ?>! 🌱
         </h2>
 
         <p>
@@ -450,23 +551,24 @@ $total_market_records = $market_count_result->fetch_assoc()['total'];
             learn better agricultural practices and check recorded
             market prices to support your farming activities.
         </p>
+
     </section>
 
     <section class="stats">
 
         <div class="stat-card">
             <p>Available Crops</p>
-            <h3><?= (int)$total_crops ?></h3>
+            <h3><?= $total_crops ?></h3>
         </div>
 
         <div class="stat-card">
             <p>Farming Guides</p>
-            <h3><?= (int)$total_guides ?></h3>
+            <h3><?= $total_guides ?></h3>
         </div>
 
         <div class="stat-card">
             <p>Market Price Records</p>
-            <h3><?= (int)$total_market_records ?></h3>
+            <h3><?= $total_market_records ?></h3>
         </div>
 
     </section>
@@ -503,7 +605,9 @@ $total_market_records = $market_count_result->fetch_assoc()['total'];
         </div>
 
         <div class="table-wrapper">
+
             <table>
+
                 <thead>
                     <tr>
                         <th>Crop</th>
@@ -520,16 +624,22 @@ $total_market_records = $market_count_result->fetch_assoc()['total'];
                     <?php while ($market = $market_result->fetch_assoc()): ?>
 
                         <tr>
-                            <td><?= htmlspecialchars($market['crop_name']) ?></td>
 
-                            <td><?= htmlspecialchars($market['market_location'] ?? 'Not specified') ?></td>
+                            <td><?= e($market["crop_name"]) ?></td>
 
-                            <td class="price">
-                                <?= number_format((float)$market['price'], 2) ?>
-                                ETB / <?= htmlspecialchars($market['unit']) ?>
+                            <td>
+                                <?= e($market["market_location"] ?? "Not specified") ?>
                             </td>
 
-                            <td><?= date('d M Y', strtotime($market['recorded_at'])) ?></td>
+                            <td class="price">
+                                <?= number_format((float)$market["price"], 2) ?>
+                                ETB / <?= e($market["unit"]) ?>
+                            </td>
+
+                            <td>
+                                <?= e(date("d M Y", strtotime($market["recorded_at"]))) ?>
+                            </td>
+
                         </tr>
 
                     <?php endwhile; ?>
@@ -545,7 +655,9 @@ $total_market_records = $market_count_result->fetch_assoc()['total'];
                 <?php endif; ?>
 
                 </tbody>
+
             </table>
+
         </div>
 
     </section>
@@ -562,13 +674,15 @@ $total_market_records = $market_count_result->fetch_assoc()['total'];
             <?php while ($guide = $guides_result->fetch_assoc()): ?>
 
                 <div class="guide-item">
-                    <h3><?= htmlspecialchars($guide['title']) ?></h3>
+
+                    <h3><?= e($guide["title"]) ?></h3>
 
                     <p>
-                        <?= htmlspecialchars($guide['category'] ?? 'General Agriculture') ?>
+                        <?= e($guide["category"] ?? "General Agriculture") ?>
                         ·
-                        <?= date('d M Y', strtotime($guide['created_at'])) ?>
+                        <?= e(date("d M Y", strtotime($guide["created_at"]))) ?>
                     </p>
+
                 </div>
 
             <?php endwhile; ?>
@@ -591,22 +705,24 @@ $total_market_records = $market_count_result->fetch_assoc()['total'];
 
             <div class="account-item">
                 <p>Full Name</p>
-                <strong><?= htmlspecialchars($farmer['full_name']) ?></strong>
+                <strong><?= e($farmer["full_name"]) ?></strong>
             </div>
 
             <div class="account-item">
                 <p>Email Address</p>
-                <strong><?= htmlspecialchars($farmer['email']) ?></strong>
+                <strong><?= e($farmer["email"]) ?></strong>
             </div>
 
             <div class="account-item">
                 <p>Phone Number</p>
-                <strong><?= htmlspecialchars($farmer['phone'] ?: 'Not provided') ?></strong>
+                <strong><?= e($farmer["phone"] ?: "Not provided") ?></strong>
             </div>
 
             <div class="account-item">
                 <p>Registration Date</p>
-                <strong><?= date('d M Y', strtotime($farmer['created_at'])) ?></strong>
+                <strong>
+                    <?= e(date("d M Y", strtotime($farmer["created_at"]))) ?>
+                </strong>
             </div>
 
         </div>

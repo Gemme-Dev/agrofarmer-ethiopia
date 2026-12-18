@@ -1,58 +1,128 @@
 
 <?php
+ini_set("session.use_strict_mode", "1");
+
+$isHttps = !empty($_SERVER["HTTPS"]) && $_SERVER["HTTPS"] !== "off";
+
+session_set_cookie_params([
+    "httponly" => true,
+    "secure" => $isHttps,
+    "samesite" => "Lax",
+    "path" => "/"
+]);
+
 session_start();
 
-if (!isset($_SESSION['user_id']) || ($_SESSION['role'] ?? '') !== 'admin') {
+// ADMIN AUTHORIZATION
+if (
+    !isset($_SESSION["user_id"]) ||
+    ($_SESSION["role"] ?? "") !== "admin"
+) {
     header("Location: login.php");
     exit;
 }
 
-require_once "../config/database.php";
+require_once __DIR__ . "/../config/database.php";
 
-if (empty($_SESSION['csrf_token'])) {
-    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+// OUTPUT ESCAPING
+function e($value): string
+{
+    return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
 }
 
 $message = "";
 $error = "";
 
-// Delete contact message
-if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['delete_message'])) {
+$messages = [];
+$total_messages = 0;
+$databaseError = false;
+
+// CSRF TOKEN
+if (empty($_SESSION["csrf_token"])) {
+    $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+}
+
+// DELETE CONTACT MESSAGE
+if (
+    $_SERVER["REQUEST_METHOD"] === "POST" &&
+    isset($_POST["delete_message"])
+) {
+
+    $submittedToken = $_POST["csrf_token"] ?? "";
 
     if (
-        !isset($_POST['csrf_token']) ||
-        !hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'])
+        !is_string($submittedToken) ||
+        !hash_equals($_SESSION["csrf_token"], $submittedToken)
     ) {
+
         $error = "Invalid request. Please refresh the page and try again.";
+
     } else {
-        $message_id = filter_var(
-            $_POST['message_id'] ?? '',
+
+        // Rotate token after a valid submission.
+        $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+
+        $messageId = filter_var(
+            $_POST["message_id"] ?? null,
             FILTER_VALIDATE_INT
         );
 
-        if (!$message_id) {
+        if (
+            $messageId === false ||
+            $messageId === null ||
+            $messageId <= 0
+        ) {
+
             $error = "Invalid message ID.";
+
         } else {
+
             $stmt = $conn->prepare(
                 "DELETE FROM contact_messages WHERE id = ?"
             );
-            $stmt->bind_param("i", $message_id);
 
-            if ($stmt->execute() && $stmt->affected_rows > 0) {
-                $message = "Contact message deleted successfully.";
+            if ($stmt) {
+
+                $stmt->bind_param("i", $messageId);
+
+                if ($stmt->execute()) {
+
+                    if ($stmt->affected_rows > 0) {
+                        $message = "Contact message deleted successfully.";
+                    } else {
+                        $error = "Message not found.";
+                    }
+
+                } else {
+                    $error = "Could not delete the contact message.";
+                }
+
+                $stmt->close();
+
             } else {
-                $error = "Message not found or could not be deleted.";
+                $error = "Database error. Could not prepare the deletion.";
             }
-
-            $stmt->close();
         }
     }
 }
 
-// Search messages
-$search = trim($_GET['search'] ?? '');
+// SEARCH INPUT
+$search = $_GET["search"] ?? "";
 
-if ($search !== '') {
+if (!is_string($search)) {
+    $search = "";
+}
+
+$search = trim($search);
+
+if (strlen($search) > 300) {
+    $error = "Search text must not exceed 300 characters.";
+    $search = "";
+}
+
+// SEARCH CONTACT MESSAGES
+if ($search !== "") {
+
     $stmt = $conn->prepare(
         "SELECT id, full_name, email, subject, message, created_at
          FROM contact_messages
@@ -63,32 +133,82 @@ if ($search !== '') {
          ORDER BY id DESC"
     );
 
-    $term = "%" . $search . "%";
-    $stmt->bind_param("ssss", $term, $term, $term, $term);
+    if ($stmt) {
+
+        $term = "%" . $search . "%";
+
+        $stmt->bind_param(
+            "ssss",
+            $term,
+            $term,
+            $term,
+            $term
+        );
+
+    } else {
+        $databaseError = true;
+    }
+
 } else {
+
     $stmt = $conn->prepare(
         "SELECT id, full_name, email, subject, message, created_at
          FROM contact_messages
          ORDER BY id DESC"
     );
+
+    if (!$stmt) {
+        $databaseError = true;
+    }
 }
 
-$stmt->execute();
-$result = $stmt->get_result();
-$total_messages = $result->num_rows;
+// LOAD CONTACT MESSAGES
+if ($stmt) {
+
+    if ($stmt->execute()) {
+
+        $result = $stmt->get_result();
+
+        if ($result) {
+
+            while ($item = $result->fetch_assoc()) {
+                $messages[] = $item;
+            }
+
+            $result->free();
+
+            $total_messages = count($messages);
+
+        } else {
+            $databaseError = true;
+        }
+
+    } else {
+        $databaseError = true;
+    }
+
+    $stmt->close();
+}
+
 ?>
 
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
+
     <meta charset="UTF-8">
+
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <meta name="description" content="Read and manage contact messages in AgroFarmer Ethiopia.">
 
     <title>Contact Messages | AgroFarmer Ethiopia</title>
 
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
 
     <style>
+
         * {
             margin: 0;
             padding: 0;
@@ -274,6 +394,15 @@ $total_messages = $result->num_rows;
             font-size: 14px;
         }
 
+        .database-error {
+            background: #fff4df;
+            color: #805b16;
+            padding: 13px;
+            border-radius: 8px;
+            margin-bottom: 18px;
+            font-size: 14px;
+        }
+
         .table-wrapper {
             overflow-x: auto;
         }
@@ -342,6 +471,7 @@ $total_messages = $result->num_rows;
         }
 
         @media (max-width: 800px) {
+
             .sidebar {
                 position: static;
                 width: 100%;
@@ -370,82 +500,127 @@ $total_messages = $result->num_rows;
                 width: 100%;
                 min-width: 0;
             }
+
         }
+
     </style>
+
 </head>
 
 <body>
 
 <aside class="sidebar">
+
     <div class="logo">Agro<span>Farmer.</span></div>
 
     <a href="dashboard.php" class="nav-link">Dashboard</a>
+
     <a href="manage-crops.php" class="nav-link">Manage Crops</a>
+
     <a href="manage-guides.php" class="nav-link">Farming Guides</a>
+
     <a href="manage-market.php" class="nav-link">Market Prices</a>
+
     <a href="manage-farmers.php" class="nav-link">Manage Farmers</a>
+
     <a href="manage-messages.php" class="nav-link active">Contact Messages</a>
+
     <a href="logout.php" class="nav-link">Logout</a>
+
 </aside>
 
 <main class="main">
 
     <div class="topbar">
+
         <div>
             <h1>Contact Messages</h1>
+
             <p class="subtitle">
                 Read and manage messages submitted through the website.
             </p>
         </div>
 
-        <div class="admin-label">Administrator</div>
+        <div class="admin-label">
+            Administrator
+        </div>
+
     </div>
 
     <?php if ($message): ?>
+
         <div class="success">
-            <?= htmlspecialchars($message) ?>
+            <?php echo e($message); ?>
         </div>
+
     <?php endif; ?>
 
     <?php if ($error): ?>
+
         <div class="error">
-            <?= htmlspecialchars($error) ?>
+            <?php echo e($error); ?>
         </div>
+
     <?php endif; ?>
 
+    <?php if ($databaseError): ?>
+
+        <div class="database-error">
+            Some contact messages could not be loaded. Please check your database connection.
+        </div>
+
+    <?php endif; ?>
+
+    <!-- MESSAGE STATISTICS -->
+
     <section class="stats">
+
         <p>Messages Found</p>
-        <h2><?= $total_messages ?></h2>
+
+        <h2><?php echo (int)$total_messages; ?></h2>
+
     </section>
+
+    <!-- CONTACT MESSAGES -->
 
     <section class="panel">
 
         <div class="panel-header">
+
             <h2>All Contact Messages</h2>
 
             <form method="GET" class="search-form">
+
                 <input
                     type="text"
                     name="search"
                     placeholder="Search messages..."
-                    value="<?= htmlspecialchars($search) ?>"
+                    value="<?php echo e($search); ?>"
+                    maxlength="300"
                 >
 
                 <button type="submit" class="search-btn">
                     Search
                 </button>
 
-                <?php if ($search !== ''): ?>
+                <?php if ($search !== ""): ?>
+
                     <a href="manage-messages.php" class="clear-btn">
                         Clear
                     </a>
+
                 <?php endif; ?>
+
             </form>
+
         </div>
 
         <div class="table-wrapper">
+
             <table>
+
                 <thead>
+
                     <tr>
                         <th>ID</th>
                         <th>Sender</th>
@@ -454,81 +629,109 @@ $total_messages = $result->num_rows;
                         <th>Date</th>
                         <th>Action</th>
                     </tr>
+
                 </thead>
 
                 <tbody>
 
                 <?php if ($total_messages > 0): ?>
 
-                    <?php while ($item = $result->fetch_assoc()): ?>
+                    <?php foreach ($messages as $item): ?>
 
                         <tr>
-                            <td><?= (int)$item['id'] ?></td>
 
                             <td>
+                                <?php echo (int)$item["id"]; ?>
+                            </td>
+
+                            <td>
+
                                 <div class="sender">
-                                    <?= htmlspecialchars($item['full_name']) ?>
+                                    <?php echo e($item["full_name"]); ?>
                                 </div>
+
                                 <div>
-                                    <?= htmlspecialchars($item['email']) ?>
+                                    <?php echo e($item["email"]); ?>
                                 </div>
+
                             </td>
 
                             <td class="subject">
-                                <?= htmlspecialchars($item['subject'] ?? 'No subject') ?>
+                                <?php echo e($item["subject"] ?? "No subject"); ?>
                             </td>
 
                             <td>
+
                                 <div class="message-content">
-                                    <?= htmlspecialchars($item['message']) ?>
+                                    <?php echo e($item["message"]); ?>
                                 </div>
+
                             </td>
 
                             <td>
-                                <?= date('d M Y, H:i', strtotime($item['created_at'])) ?>
+
+                                <?php
+                                $timestamp = strtotime($item["created_at"] ?? "");
+
+                                echo $timestamp !== false
+                                    ? e(date("d M Y, H:i", $timestamp))
+                                    : "Date unavailable";
+                                ?>
+
                             </td>
 
                             <td>
-                                <form method="POST"
-                                      onsubmit="return confirm('Permanently delete this message?');">
+
+                                <form
+                                    method="POST"
+                                    onsubmit="return confirm('Permanently delete this message?');"
+                                >
 
                                     <input
                                         type="hidden"
                                         name="csrf_token"
-                                        value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>"
+                                        value="<?php echo e($_SESSION["csrf_token"]); ?>"
                                     >
 
                                     <input
                                         type="hidden"
                                         name="message_id"
-                                        value="<?= (int)$item['id'] ?>"
+                                        value="<?php echo (int)$item["id"]; ?>"
                                     >
 
                                     <button
                                         type="submit"
                                         name="delete_message"
+                                        value="1"
                                         class="delete-btn"
                                     >
                                         Delete
                                     </button>
+
                                 </form>
+
                             </td>
+
                         </tr>
 
-                    <?php endwhile; ?>
+                    <?php endforeach; ?>
 
                 <?php else: ?>
 
                     <tr>
+
                         <td colspan="6" class="empty">
                             No contact messages found.
                         </td>
+
                     </tr>
 
                 <?php endif; ?>
 
                 </tbody>
+
             </table>
+
         </div>
 
         <div class="warning">
@@ -543,6 +746,5 @@ $total_messages = $result->num_rows;
 </html>
 
 <?php
-$stmt->close();
 $conn->close();
 ?>

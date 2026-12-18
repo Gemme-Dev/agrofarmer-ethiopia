@@ -1,90 +1,206 @@
 
 <?php
+ini_set("session.use_strict_mode", "1");
+
+$isHttps = !empty($_SERVER["HTTPS"]) && $_SERVER["HTTPS"] !== "off";
+
+session_set_cookie_params([
+    "httponly" => true,
+    "secure" => $isHttps,
+    "samesite" => "Lax",
+    "path" => "/"
+]);
+
 session_start();
 
-if (!isset($_SESSION['user_id']) || $_SESSION['role'] !== 'admin') {
+// ADMIN AUTHORIZATION
+if (
+    !isset($_SESSION["user_id"]) ||
+    ($_SESSION["role"] ?? "") !== "admin"
+) {
     header("Location: login.php");
     exit;
 }
 
-require_once "../config/database.php";
+require_once __DIR__ . "/../config/database.php";
 
-// CSRF protection
-if (empty($_SESSION['csrf_token'])) {
-    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+// OUTPUT ESCAPING
+function e($value): string
+{
+    return htmlspecialchars((string)$value, ENT_QUOTES, "UTF-8");
 }
 
 $message = "";
 $error = "";
 
-// Delete farmer
-if ($_SERVER["REQUEST_METHOD"] === "POST" && isset($_POST['delete_farmer'])) {
+$farmers = [];
+$total_farmers = 0;
+$databaseError = false;
+
+// CSRF TOKEN
+if (empty($_SESSION["csrf_token"])) {
+    $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+}
+
+// DELETE FARMER
+if (
+    $_SERVER["REQUEST_METHOD"] === "POST" &&
+    isset($_POST["delete_farmer"])
+) {
+
+    $submittedToken = $_POST["csrf_token"] ?? "";
 
     if (
-        !isset($_POST['csrf_token']) ||
-        !hash_equals($_SESSION['csrf_token'], $_POST['csrf_token'])
+        !is_string($submittedToken) ||
+        !hash_equals($_SESSION["csrf_token"], $submittedToken)
     ) {
         $error = "Invalid request. Please refresh the page and try again.";
+
     } else {
-        $farmer_id = filter_var($_POST['farmer_id'] ?? '', FILTER_VALIDATE_INT);
 
-        if (!$farmer_id) {
+        // Rotate the token after a valid submission.
+        $_SESSION["csrf_token"] = bin2hex(random_bytes(32));
+
+        $farmerId = filter_var(
+            $_POST["farmer_id"] ?? null,
+            FILTER_VALIDATE_INT
+        );
+
+        if ($farmerId === false || $farmerId === null || $farmerId <= 0) {
+
             $error = "Invalid farmer account.";
+
         } else {
+
             $stmt = $conn->prepare(
-                "DELETE FROM users WHERE id = ? AND role = 'farmer'"
+                "DELETE FROM users
+                 WHERE id = ? AND role = 'farmer'"
             );
-            $stmt->bind_param("i", $farmer_id);
 
-            if ($stmt->execute() && $stmt->affected_rows > 0) {
-                $message = "Farmer account deleted successfully.";
+            if ($stmt) {
+
+                $stmt->bind_param("i", $farmerId);
+
+                if ($stmt->execute()) {
+
+                    if ($stmt->affected_rows > 0) {
+                        $message = "Farmer account deleted successfully.";
+                    } else {
+                        $error = "Farmer not found or could not be deleted.";
+                    }
+
+                } else {
+                    $error = "Could not delete the farmer account. Check whether related records prevent deletion.";
+                }
+
+                $stmt->close();
+
             } else {
-                $error = "Farmer not found or could not be deleted.";
+                $error = "Database error. Could not prepare the deletion.";
             }
-
-            $stmt->close();
         }
     }
 }
 
-// Search farmers
-$search = trim($_GET['search'] ?? '');
+// SEARCH FARMERS
+$search = $_GET["search"] ?? "";
 
-if ($search !== '') {
-    $stmt = $conn->prepare(
-        "SELECT id, full_name, email, phone, created_at
-         FROM users
-         WHERE role = 'farmer'
-         AND (full_name LIKE ? OR email LIKE ? OR phone LIKE ?)
-         ORDER BY id DESC"
-    );
-
-    $term = "%" . $search . "%";
-    $stmt->bind_param("sss", $term, $term, $term);
-} else {
-    $stmt = $conn->prepare(
-        "SELECT id, full_name, email, phone, created_at
-         FROM users
-         WHERE role = 'farmer'
-         ORDER BY id DESC"
-    );
+if (!is_string($search)) {
+    $search = "";
 }
 
-$stmt->execute();
-$result = $stmt->get_result();
-$total_farmers = $result->num_rows;
+$search = trim($search);
+
+if (strlen($search) > 300) {
+    $error = "Search text must not exceed 300 characters.";
+    $search = "";
+}
+
+if ($search !== "") {
+
+    $stmt = $conn->prepare(
+        "SELECT id, full_name, email, phone, created_at
+         FROM users
+         WHERE role = 'farmer'
+         AND (
+             full_name LIKE ?
+             OR email LIKE ?
+             OR phone LIKE ?
+         )
+         ORDER BY id DESC"
+    );
+
+    if ($stmt) {
+
+        $term = "%" . $search . "%";
+
+        $stmt->bind_param("sss", $term, $term, $term);
+
+    } else {
+        $databaseError = true;
+    }
+
+} else {
+
+    $stmt = $conn->prepare(
+        "SELECT id, full_name, email, phone, created_at
+         FROM users
+         WHERE role = 'farmer'
+         ORDER BY id DESC"
+    );
+
+    if (!$stmt) {
+        $databaseError = true;
+    }
+}
+
+// EXECUTE SEARCH AND LOAD FARMERS
+if ($stmt) {
+
+    if ($stmt->execute()) {
+
+        $result = $stmt->get_result();
+
+        if ($result) {
+
+            while ($farmer = $result->fetch_assoc()) {
+                $farmers[] = $farmer;
+            }
+
+            $result->free();
+
+            $total_farmers = count($farmers);
+
+        } else {
+            $databaseError = true;
+        }
+
+    } else {
+        $databaseError = true;
+    }
+
+    $stmt->close();
+}
+
 ?>
 
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
+
     <meta charset="UTF-8">
+
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <meta name="description" content="Manage registered farmer accounts in AgroFarmer Ethiopia.">
+
     <title>Manage Farmers | AgroFarmer Ethiopia</title>
 
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&family=Outfit:wght@500;600;700;800&display=swap" rel="stylesheet">
 
     <style>
+
         * {
             margin: 0;
             padding: 0;
@@ -270,6 +386,15 @@ $total_farmers = $result->num_rows;
             font-size: 14px;
         }
 
+        .database-error {
+            background: #fff4df;
+            color: #805b16;
+            padding: 13px;
+            border-radius: 8px;
+            margin-bottom: 18px;
+            font-size: 14px;
+        }
+
         .table-wrapper {
             overflow-x: auto;
         }
@@ -334,6 +459,7 @@ $total_farmers = $result->num_rows;
         }
 
         @media (max-width: 800px) {
+
             .sidebar {
                 position: static;
                 width: 100%;
@@ -366,78 +492,131 @@ $total_farmers = $result->num_rows;
             .search-form {
                 width: 100%;
             }
+
+            .search-form button,
+            .search-form a {
+                text-align: center;
+            }
         }
+
     </style>
+
 </head>
 
 <body>
 
 <aside class="sidebar">
+
     <div class="logo">Agro<span>Farmer.</span></div>
 
     <a href="dashboard.php" class="nav-link">Dashboard</a>
+
     <a href="manage-crops.php" class="nav-link">Manage Crops</a>
+
     <a href="manage-guides.php" class="nav-link">Farming Guides</a>
+
     <a href="manage-market.php" class="nav-link">Market Prices</a>
+
     <a href="manage-farmers.php" class="nav-link active">Manage Farmers</a>
+
     <a href="manage-messages.php" class="nav-link">Contact Messages</a>
+
     <a href="logout.php" class="nav-link">Logout</a>
+
 </aside>
 
 <main class="main">
 
     <div class="topbar">
+
         <div>
             <h1>Manage Farmers</h1>
-            <p class="subtitle">View, search and manage registered farmer accounts.</p>
+
+            <p class="subtitle">
+                View, search and manage registered farmer accounts.
+            </p>
         </div>
 
         <div class="admin-label">
             Administrator
         </div>
+
     </div>
 
     <?php if ($message): ?>
+
         <div class="success">
-            <?= htmlspecialchars($message) ?>
+            <?php echo e($message); ?>
         </div>
+
     <?php endif; ?>
 
     <?php if ($error): ?>
+
         <div class="error">
-            <?= htmlspecialchars($error) ?>
+            <?php echo e($error); ?>
         </div>
+
     <?php endif; ?>
 
+    <?php if ($databaseError): ?>
+
+        <div class="database-error">
+            Some farmer information could not be loaded. Please check your database connection.
+        </div>
+
+    <?php endif; ?>
+
+    <!-- FARMER STATISTICS -->
+
     <section class="stats">
+
         <p>Farmers Found</p>
-        <h2><?= $total_farmers ?></h2>
+
+        <h2><?php echo (int)$total_farmers; ?></h2>
+
     </section>
+
+    <!-- REGISTERED FARMERS -->
 
     <section class="panel">
 
         <div class="panel-header">
+
             <h2>Registered Farmers</h2>
 
             <form method="GET" class="search-form">
+
                 <input
                     type="text"
                     name="search"
                     placeholder="Search name, email or phone..."
-                    value="<?= htmlspecialchars($search) ?>"
+                    value="<?php echo e($search); ?>"
+                    maxlength="300"
                 >
 
-                <button type="submit" class="search-btn">Search</button>
+                <button type="submit" class="search-btn">
+                    Search
+                </button>
 
-                <?php if ($search !== ''): ?>
-                    <a href="manage-farmers.php" class="clear-btn">Clear</a>
+                <?php if ($search !== ""): ?>
+
+                    <a href="manage-farmers.php" class="clear-btn">
+                        Clear
+                    </a>
+
                 <?php endif; ?>
+
             </form>
+
         </div>
 
         <div class="table-wrapper">
+
             <table>
+
                 <thead>
+
                     <tr>
                         <th>ID</th>
                         <th>Farmer Name</th>
@@ -447,75 +626,110 @@ $total_farmers = $result->num_rows;
                         <th>Role</th>
                         <th>Action</th>
                     </tr>
+
                 </thead>
 
                 <tbody>
 
                 <?php if ($total_farmers > 0): ?>
 
-                    <?php while ($farmer = $result->fetch_assoc()): ?>
+                    <?php foreach ($farmers as $farmer): ?>
 
                         <tr>
-                            <td><?= (int)$farmer['id'] ?></td>
+
+                            <td>
+                                <?php echo (int)$farmer["id"]; ?>
+                            </td>
 
                             <td class="farmer-name">
-                                <?= htmlspecialchars($farmer['full_name']) ?>
+                                <?php echo e($farmer["full_name"]); ?>
                             </td>
 
                             <td>
-                                <?= htmlspecialchars($farmer['email']) ?>
+                                <?php echo e($farmer["email"]); ?>
                             </td>
 
                             <td>
-                                <?= htmlspecialchars($farmer['phone'] ?? 'Not provided') ?>
+                                <?php echo e($farmer["phone"] ?? "Not provided"); ?>
                             </td>
 
                             <td>
-                                <?= date('d M Y', strtotime($farmer['created_at'])) ?>
+
+                                <?php
+                                $timestamp = strtotime($farmer["created_at"] ?? "");
+
+                                echo $timestamp !== false
+                                    ? e(date("d M Y", $timestamp))
+                                    : "Date unavailable";
+                                ?>
+
                             </td>
 
                             <td>
-                                <span class="role-badge">Farmer</span>
+
+                                <span class="role-badge">
+                                    Farmer
+                                </span>
+
                             </td>
 
                             <td>
-                                <form method="POST"
-                                      onsubmit="return confirm('Are you sure you want to permanently delete this farmer account?');">
 
-                                    <input type="hidden" name="csrf_token"
-                                           value="<?= htmlspecialchars($_SESSION['csrf_token']) ?>">
+                                <form
+                                    method="POST"
+                                    onsubmit="return confirm('Are you sure you want to permanently delete this farmer account?');"
+                                >
 
-                                    <input type="hidden" name="farmer_id"
-                                           value="<?= (int)$farmer['id'] ?>">
+                                    <input
+                                        type="hidden"
+                                        name="csrf_token"
+                                        value="<?php echo e($_SESSION["csrf_token"]); ?>"
+                                    >
 
-                                    <button type="submit"
-                                            name="delete_farmer"
-                                            class="delete-btn">
+                                    <input
+                                        type="hidden"
+                                        name="farmer_id"
+                                        value="<?php echo (int)$farmer["id"]; ?>"
+                                    >
+
+                                    <button
+                                        type="submit"
+                                        name="delete_farmer"
+                                        value="1"
+                                        class="delete-btn"
+                                    >
                                         Delete
                                     </button>
+
                                 </form>
+
                             </td>
+
                         </tr>
 
-                    <?php endwhile; ?>
+                    <?php endforeach; ?>
 
                 <?php else: ?>
 
                     <tr>
+
                         <td colspan="7" class="empty">
                             No registered farmers found.
                         </td>
+
                     </tr>
 
                 <?php endif; ?>
 
                 </tbody>
+
             </table>
+
         </div>
 
         <div class="warning">
             Warning: Deleting a farmer permanently removes their account.
-            Associated farmer profile data may also be deleted.
+            The effect on associated farmer profile data depends on your database foreign-key settings.
         </div>
 
     </section>
@@ -526,6 +740,5 @@ $total_farmers = $result->num_rows;
 </html>
 
 <?php
-$stmt->close();
 $conn->close();
 ?>
